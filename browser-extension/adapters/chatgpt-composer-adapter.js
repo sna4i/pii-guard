@@ -522,9 +522,11 @@
     for (const b of scopeOf(el).querySelectorAll("button")) if (shown(b) && isStopButton(b)) return true;
     return false;
   }
-  // 送信ボタン (D-SC-14)。文書全体で探すときも、会話の中のボタン (回答の文章の欄の「Send」など) は押さない (D-SC-43)
+  // 送信ボタン (D-SC-14)。文書全体で探すときも、会話の中のボタン (回答の文章の欄の「Send」など) は押さない (D-SC-43)。
+  // aria-disabled="true" はまだ押せない (ログインなしの実物は disabled を立てず、文を書いてから 8〜21 ms 遅れて外す。
+  // 押すとページが取り消す。D-SC-44 / P-SC-26)
   function findSendButton(scope) {
-    for (const b of scope.querySelectorAll(SEND_SEL)) if (shown(b) && !b.disabled && !isStopButton(b) && !b.closest(IN_THREAD_SEL)) return b;
+    for (const b of scope.querySelectorAll(SEND_SEL)) if (shown(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" && !isStopButton(b) && !b.closest(IN_THREAD_SEL)) return b;
     return null;
   }
   // ChatGPT の入力欄が空か (空白と記号を除いて何も残っていない)
