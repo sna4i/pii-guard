@@ -36,7 +36,7 @@
   const SEND_SEL = '#composer-submit-button, [data-testid="send-button"], button[data-composer-submit], button[type="submit"][aria-label*="送信"], button[aria-label*="Send"]';
   // 送信ボタンの場所。ChatGPT は回答を作っている間 (考え中を含む)、ここに停止のボタンを出す (isStopButton)
   const SLOT_SEL = '#composer-submit-button, [data-testid="send-button"], button[data-composer-submit], button[type="submit"]';
-  const BUTTON_WAIT_MS = 1500; // 書いてから送信ボタンが出るのを待つ (ChatGPT は文字が入ってから描き直して出す)
+  const BUTTON_WAIT_MS = 1500; // 書いてから送信ボタンが出て押せるようになるのを待つ (ChatGPT は文字が入ってから描き直して出す)
   const ACCEPT_WAIT_MS = 5000; // 送ってから、ChatGPT が受け付けた (入力欄が空になった) のを待つ (D-SC-15)
 
   let active = false;
@@ -523,7 +523,7 @@
     return false;
   }
   // 送信ボタン (D-SC-14)。文書全体で探すときも、会話の中のボタン (回答の文章の欄の「Send」など) は押さない (D-SC-43)。
-  // aria-disabled="true" はまだ押せない (ログインなしの実物は disabled を立てず、文を書いてから 8〜21 ms 遅れて外す。
+  // aria-disabled="true" はまだ押せない (実物は disabled を立てず、文を書いてから 8〜21 ms 遅れて外す。
   // 押すとページが取り消す。D-SC-44 / P-SC-26)
   function findSendButton(scope) {
     for (const b of scope.querySelectorAll(SEND_SEL)) if (shown(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" && !isStopButton(b) && !b.closest(IN_THREAD_SEL)) return b;
@@ -562,8 +562,8 @@
       if (pageBusy(el)) return { committed: false, error: "page busy" };
       const wrote = writeNative(el, text);
       if (!wrote) return { committed: false, error: "write failed" };
-      // 正規送信: 送信ボタンが出るのを待って押す。form の中に出なければ文書全体を一度だけ探し、
-      // それでも無ければ Enter (F-SC-26)
+      // 正規送信: 送信ボタンが出て押せるようになるのを待って押す。form の中で押せるようにならなければ
+      // 文書全体を一度だけ探し、それでも無ければ Enter (F-SC-26)
       const btn = (await waitFor(() => findSendButton(scopeOf(el)), BUTTON_WAIT_MS)) || findSendButton(document);
       const path = btn ? "button" : "enter";
       if (btn) btn.click();
