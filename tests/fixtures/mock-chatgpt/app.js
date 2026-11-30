@@ -58,10 +58,13 @@
     // 入力欄から id を外す (2026-11-19 の ChatGPT は #prompt-textarea が 0 件になり、aria-label だけが手掛かりになった。
     // そのときを真似る。拡張機能は class と aria-label で送信の欄を見分ける、T-SC-32)
     noComposerId: q.get("noComposerId") === "1",
-    // ログインなしの実物の送信ボタンを真似る (2026-11-30 に記録)。disabled を立てず aria-disabled="true" で押せないことを示し、
+    // 実物の送信ボタンを真似る (2026-11-30 に記録)。disabled を立てず aria-disabled="true" で押せないことを示し、
     // 文が入って 20 ms で外す。1 通目のあとは見えたまま aria-disabled="true" で残り、その間の click は取り消す。
     // variant=loggedout のときだけ効く (T-SC-21f)
     ariaDisabledSend: q.get("ariaDisabledSend") === "1",
+    // ariaDisabledSend=1 と合わせて ?ariaEnableMs=never にすると、文が入っても aria-disabled="true" を外さない
+    // (押せるようにならないまま待ちが切れ、Enter で送る道を試す、T-SC-21g)
+    ariaNeverEnable: q.get("ariaEnableMs") === "never",
   };
   const PREPARE_DEBOUNCE_MS = 350;
   // ?ariaDisabledSend=1 で、文が入ってから aria-disabled を外すまで。実物は 8 ms (11-30 04:32) と 21 ms (09:42)。
@@ -154,8 +157,8 @@
     updateLayout();
   }
   const onlyEmptyParagraphs = () => Array.from(editor.children).every((c) => c.tagName === "P" && !c.textContent.trim());
-  // ?ariaDisabledSend=1 のログインなしの送信ボタン (2026-11-30 に実物で記録、T-SC-21f)。disabled は立てず、
-  // aria-disabled="true" で「まだ押せない」を示す。文が入ってから ARIA_ENABLE_MS 遅れて外す。
+  // ?ariaDisabledSend=1 の送信ボタン (2026-11-30 に実物で記録、T-SC-21f)。disabled は立てず、
+  // aria-disabled="true" で「まだ押せない」を示す。文が入ってから ARIA_ENABLE_MS 遅れて外す (?ariaEnableMs=never なら外さない)。
   // 1 通目の前は見えず、外すのと同時に見せる。1 通目のあとは、文が無くても見えたまま aria-disabled="true"。
   // refreshButtons() の共通の段が先に hidden を決めてしまうので、どの分かれ道でも hidden を決め直す
   // (文が入った時点で見せると、外す前のボタンが見えて、実物と違って 1 通目から押せない形になる)
@@ -167,7 +170,7 @@
     if (has && sendBtn.getAttribute("aria-disabled") !== "true") { sendBtn.hidden = false; return; }
     sendBtn.hidden = state.sentCount === 0;
     sendBtn.setAttribute("aria-disabled", "true");
-    if (!has) return;
+    if (!has || FLAGS.ariaNeverEnable) return;
     ariaTimer = setTimeout(() => {
       if (!editorText().trim() || state.streaming) return;
       sendBtn.hidden = false;
