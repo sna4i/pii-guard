@@ -36,10 +36,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const TINT = require("../../browser-extension/tint.js");
 
 const EXT_ARG = process.argv[2];
 if (!EXT_ARG) { console.error("usage: node tests/integration/e2e-composer-toggle.mjs <unpacked-dir>"); process.exit(2); }
@@ -179,14 +175,6 @@ const shotFooter = async (p, name) => {
   await p.screenshot({ path: path.join(SHOTS, `${name}.png`), clip: { x: box[0] - 16, y: Math.max(0, box[1] - 220), width: box[2] + 32, height: box[3] + 236 } });
 };
 const bgOf = (p, sel) => p.evaluate((s) => getComputedStyle(document.querySelector(s)).backgroundColor, sel);
-// 背景色が want になるまで待って、最後に読んだ色を返す。色は 0.25 秒かけて移るので、決まった時間だけ待って
-// 測ると、負荷が高いときに移る途中を読んでしまう (2026-10-28 の検証で、負荷 8 前後のときに落ちた)
-async function bgSettled(p, sel, want, ms = 5000) {
-  const end = Date.now() + ms;
-  let v = await bgOf(p, sel);
-  while (v !== want && Date.now() < end) { await p.waitForTimeout(100); v = await bgOf(p, sel); }
-  return v;
-}
 const send = async (p) => {
   await p.evaluate((t) => {
     fetch("/backend-api/conversation", { method: "POST", headers: { "content-type": "application/json" },
@@ -419,7 +407,7 @@ try {
   check((await stored(sw, "enabled")) === true, "覆いを外せば、本物のクリックでスイッチが効く");
 
   console.log("T-13 下の段への配置 (ログイン後の ChatGPT を再現したモック):");
-  await sw.evaluate(() => chrome.storage.local.set({ enabled: true, chatTint: null }));
+  await sw.evaluate(() => chrome.storage.local.set({ enabled: true }));
   await p.goto("https://chatgpt.com/footer"); await p.waitForTimeout(3500);
   let d = await dockState(p);
   check(d.spacer && d.beforeMic, `場所取りの要素がマイクの直前に入る (${JSON.stringify(d.spacer)})`);
@@ -489,63 +477,29 @@ try {
   await p.evaluate(() => { document.querySelector("[data-composer-footer-responsive]").style.paddingRight = ""; });
   await p.waitForTimeout(1200);
 
-  console.log("T-16 オンのときの背景色:");
-  check(await bgOf(p, "main") === "rgb(252, 252, 252)", "色を選んでいなければ背景は元のまま");
-  await sw.evaluate(() => chrome.storage.local.set({ chatTint: "#3b82f6" }));
-  const lightTint = TINT.tintedBackground("#3b82f6", "rgb(252, 252, 252)");
-  const tinted = await bgSettled(p, "main", lightTint);
-  check(tinted === lightTint, `オンで、チャットの背景が選んだ色を混ぜた色になる (${tinted})`);
-  check(await bgSettled(p, "body", lightTint) === lightTint, "body も同じ色になる");
-  check(await bgOf(p, ".surface") === "rgb(255, 255, 255)", "入力欄の箱の色は変わらない");
-  await shotFooter(p, "footer-tinted-light");
-  await clickInPill(p, "toggle"); await p.waitForTimeout(1000);
-  check((await stored(sw, "enabled")) === false && await bgSettled(p, "main", "rgb(252, 252, 252)") === "rgb(252, 252, 252)", "オフにすると元の色に戻る");
-  await clickInPill(p, "toggle"); await p.waitForTimeout(1000);
-  check(await bgSettled(p, "main", lightTint) === lightTint, "オンに戻すとまた色が付く");
-  await p.emulateMedia({ colorScheme: "dark" });
-  const darkTint = TINT.tintedBackground("#3b82f6", "rgb(0, 0, 0)");
-  const darkBg = await bgSettled(p, "main", darkTint);
-  check(darkBg === darkTint, `暗い表示では、暗い背景に混ぜた色になる (${darkBg})`);
-  check(await bgOf(p, ".surface") === "rgb(48, 48, 48)", "暗い表示でも入力欄の箱の色は変わらない");
-  await shotFooter(p, "footer-tinted-dark");
-  await p.emulateMedia({ colorScheme: "light" });
-  check(await bgSettled(p, "main", lightTint) === lightTint, "明るい表示に戻すと明るい側の色に戻る");
-
-  console.log("T-17 設定画面のパレット:");
-  const extId = new URL(sw.url()).host;
-  const opt = await ctx.newPage();
-  await opt.goto(`chrome-extension://${extId}/options.html`); await opt.waitForTimeout(1200);
-  const swatchAt = (value) => opt.evaluate((v) => {
-    const input = [...document.querySelectorAll('input[name="chat-tint"]')].find((i) => i.value === v);
-    const label = input && input.closest("label");
-    if (!label) return null;
-    label.scrollIntoView({ block: "center" });
-    const r = label.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  }, value);
-  const green = await swatchAt("#22c55e");
-  check(!!green, "設定画面に色見本がある");
-  if (green) { await opt.mouse.click(green.x, green.y); await opt.waitForTimeout(600); }
-  check((await stored(sw, "chatTint")) === "#22c55e", "色見本を押すと保存される");
-  check(await opt.evaluate(() => (document.querySelector('input[name="chat-tint"]:checked') || {}).value) === "#22c55e", "押した色見本が選ばれた表示になる");
-  await p.bringToFront(); await p.waitForTimeout(800);
-  check(await bgSettled(p, "main", TINT.tintedBackground("#22c55e", "rgb(252, 252, 252)")) === TINT.tintedBackground("#22c55e", "rgb(252, 252, 252)"), "開いているタブにすぐ反映する");
-  await opt.bringToFront();
-  const none = await swatchAt("");
-  if (none) { await opt.mouse.click(none.x, none.y); await opt.waitForTimeout(600); }
-  check((await stored(sw, "chatTint")) == null, "「なし」を押すと色の設定が消える");
-  await opt.evaluate(() => { const c = document.getElementById("chat-tint-custom"); c.value = "#123456"; c.dispatchEvent(new Event("input", { bubbles: true })); c.dispatchEvent(new Event("change", { bubbles: true })); });
-  await opt.waitForTimeout(600);
-  check((await stored(sw, "chatTint")) === "#123456", "任意の色も保存される");
-  await opt.close();
-  await p.bringToFront(); await p.waitForTimeout(800);
-  check(await bgOf(p, "main") === TINT.tintedBackground("#123456", "rgb(252, 252, 252)"), "任意の色も開いているタブに反映する");
+  // T-7 の条件: 色の変更機能は消す。既存ユーザーの保存済みの chatTint は移行 code を書かず
+  // 黙って無視する (読めないキーは無視、値はそのまま残る)。機能が消える前はこの検査が落ちる。
+  console.log("T-30 保存済みの chatTint を黙って無視する (T-7 の条件・移行 code は無い):");
+  const ext7 = new URL(sw.url()).host;
+  await sw.evaluate(() => chrome.storage.local.set({ enabled: true, chatTint: "#3b82f6" }));
+  // 比べる基準はページ側の CSS が決めた背景にする。/ta の page() テンプレートは main の背景を
+  // 持たない (transparent) ので、「変わらない」を確かめる値が無い = 検査が空振りする。
+  // ログイン後のテンプレート (/chat) は main の背景を CSS で #fcfcfc と決めている。そこで /chat を使う。
+  await p.goto("https://chatgpt.com/chat"); await p.waitForTimeout(3500);
+  const bg30 = await bgOf(p, "main");
+  check(bg30 === "rgb(252, 252, 252)", `機能が無いので、保存済みの色で背景は変わらない (${bg30})`);
+  const opt7 = await ctx.newPage();
+  const optErrs = [];
+  opt7.on("pageerror", (e) => optErrs.push(String(e)));
+  await opt7.goto(`chrome-extension://${ext7}/options.html`); await opt7.waitForTimeout(1200);
+  check(await opt7.evaluate(() => !document.getElementById("chat-tint-palette")), "設定画面に色の欄が無い");
+  check(optErrs.length === 0, `設定画面は保存済みの chatTint で error にならない${optErrs.length ? ": " + optErrs[0] : ""}`);
+  check((await stored(sw, "chatTint")) === "#3b82f6", "読み取れないキーは無視し、保存値はそのまま残る (移行 code は無い)");
+  await opt7.close();
   await sw.evaluate(() => chrome.storage.local.set({ chatTint: null }));
-  await p.waitForTimeout(800);
-  check(await bgOf(p, "main") === "rgb(252, 252, 252)", "色の設定を消すと元の色に戻る");
 
   console.log("T-20 チャットした後の画面:");
-  await sw.evaluate(() => chrome.storage.local.set({ enabled: true, chatTint: null }));
+  await sw.evaluate(() => chrome.storage.local.set({ enabled: true }));
   await p.goto("https://chatgpt.com/chat"); await p.waitForTimeout(3500);
   d = await dockState(p);
   let disc = await rectOf(p, "#disclaimer");
@@ -575,7 +529,7 @@ try {
   }), sel);
 
   console.log("T-21 離れた所にトップレイヤーの要素があるとき:");
-  await sw.evaluate(() => chrome.storage.local.set({ enabled: true, chatTint: null }));
+  await sw.evaluate(() => chrome.storage.local.set({ enabled: true }));
   await p.goto("https://chatgpt.com/footer"); await p.waitForTimeout(3500);
   // ChatGPT でファイルを開いたときのパネルのつまみと同じ作り: 幅 16px、画面の高さいっぱい、popover=manual、クリックは素通し
   await p.evaluate(() => {

@@ -41,7 +41,7 @@
       text: (d) => `拡張機能を更新しました${paren([d.from && d.to ? `${d.from} → ${d.to}` : ""])}` },
     "settings.enabled": { lv: "info", fields: { value: E({ on: "オン", off: "オフ" }), via: E({ icon: "入力欄のアイコン", popup: "拡張機能のメニュー", options: "設定画面" }) },
       text: (d, L) => `マスキングを${L.value || "切り替え"}${L.value ? "に" : ""}しました${paren([L.via])}` },
-    "settings.changed": { lv: "info", fields: { what: E({ allowlist: "除外リスト", forcelist: "常に伏せる語", tint: "背景色", mode: "動作モード", llm: "LLM の設定", engine: "エンジンの設定", "secure-composer": "Secure Composer" }) },
+    "settings.changed": { lv: "info", fields: { what: E({ allowlist: "除外リスト", forcelist: "常に伏せる語", mode: "動作モード", llm: "LLM の設定", engine: "エンジンの設定", "secure-composer": "Secure Composer" }) },
       text: (d, L) => `設定を変えました${paren([L.what])}` },
     "send.masked": { lv: "info", fields: { via: VIA, attachments: "int" },
       text: (d, L) => `送信を伏せ字にしました${paren([L.via, d.attachments ? `添付 ${d.attachments} 件` : ""])}` },
