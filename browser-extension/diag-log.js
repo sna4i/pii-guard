@@ -55,6 +55,9 @@
       text: (d, L) => `ML の判定なしで続けました${paren([L.reason, L.where])}` },
     "composer.not_expanded": { lv: "warn", fields: {},
       text: () => "ChatGPT の入力欄が 2 段の並びに替わらなかったので、保護入力欄を上に伸ばしました" },
+    "composer.covered": { lv: "info", fields: { state: E({ covered: "覆われた", clear: "覆いが取れた" }), layers: "layers" },
+      text: (d) => (d.state === "clear" ? "覆いが取れて、保護入力欄を戻しました"
+        : `保護入力欄をほかの表示が覆ったので、そのあいだ見せません${layersText(d.layers, "重なる表示")}`) },
     "egress.blocked": { lv: "warn", fields: { dest: "host", via: VIA },
       text: (d, L) => `送信以外の通信を止めました${paren([d.dest ? `宛先 ${d.dest}` : "", L.via])}` },
     "egress.scrubbed": { lv: "info", fields: { dest: "host", via: VIA },
@@ -98,11 +101,11 @@
     const p = parts.filter((x) => typeof x === "string" && x);
     return p.length ? ` (${p.join("、")})` : "";
   }
-  function layersText(layers) {
+  function layersText(layers, lead) {
     if (!Array.isArray(layers) || !layers.length) return "";
     const one = (l) => l.tag + (l.popover ? `[popover=${l.popover}]` : "") + (l.role && l.role !== "other" ? `[role=${l.role}]` : "") +
       (l.modal ? " (モーダル)" : "") + (l.overlap ? " (重なっていた)" : "");
-    return `。トップレイヤーにあった要素: ${layers.map(one).join("、")}`;
+    return `。${lead || "トップレイヤーにあった要素"}: ${layers.map(one).join("、")}`;
   }
 
   // ---- 値の検め (D-LG-02) ----------------------------------------------------
