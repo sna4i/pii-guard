@@ -97,6 +97,60 @@ async function importAllowlist(file) {
   }
 }
 
+// --- マスキングがオンのときの背景色 (1.6.0、docs/composer-toggle.md D-26) ---------
+// 色見本は tint.js の PRESETS から作る。見本の左右は、明るい表示と暗い表示で実際に
+// 付く色。保存するのは "#rrggbb" か null (「なし」) だけ。
+
+const TINT_PREVIEW_LIGHT = "#ffffff";
+const TINT_PREVIEW_DARK = "#212121";
+
+function buildTintPalette() {
+  const T = window.PiiGuardTint;
+  const box = $("chat-tint-palette");
+  if (!T || !box) return;
+  for (const it of [{ name: "なし", hex: "" }, ...T.PRESETS]) {
+    const label = document.createElement("label");
+    label.className = "swatch";
+    label.title = it.name;
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "chat-tint";
+    input.value = it.hex;
+    const chip = document.createElement("span");
+    chip.className = it.hex ? "chip" : "chip none";
+    for (const base of [TINT_PREVIEW_LIGHT, TINT_PREVIEW_DARK]) {
+      const half = document.createElement("span");
+      half.className = "half";
+      half.style.background = it.hex ? T.tintedBackground(it.hex, base) : base;
+      chip.appendChild(half);
+    }
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = it.name;
+    label.append(input, chip, name);
+    box.appendChild(label);
+  }
+}
+
+function showTint(value) {
+  const preset = [...document.querySelectorAll('#chat-tint-palette input[name="chat-tint"]')]
+    .find((r) => r.value === (value || ""));
+  if (preset) { preset.checked = true; return; }
+  $("chat-tint-custom-radio").checked = true;
+  $("chat-tint-custom").value = value;
+}
+
+async function loadChatTint() {
+  const T = window.PiiGuardTint;
+  const { chatTint } = await chrome.storage.local.get("chatTint");
+  showTint(T ? T.normalizeTint(chatTint) : null);
+}
+
+async function saveChatTint(value) {
+  const T = window.PiiGuardTint;
+  await chrome.storage.local.set({ chatTint: T ? T.normalizeTint(value) : null });
+}
+
 // --- Settings (mirrors popup) ------------------------------------------
 
 async function loadEnabled() {
@@ -137,6 +191,60 @@ function setMlStatus(state, text) {
   if (!el) return;
   el.textContent = text;
   el.className = "status-pill status-" + state;
+}
+
+function setDecisionStatus(state, text) {
+  const el = $("decision-status");
+  if (!el) return;
+  el.textContent = text;
+  el.className = "status-pill status-" + state;
+}
+
+// The decision model ships inside the package, so there is nothing to
+// download. The prewarm only loads the graph once so the first gate
+// doesn't pay a cold start (1 GB of weights + a 10s session build).
+function prewarmDecision() {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: "ML_DECIDE_PREWARM" }, (resp) => {
+        if (chrome.runtime.lastError) {
+          setDecisionStatus("err", "通信エラー: " + chrome.runtime.lastError.message);
+          resolve(false);
+          return;
+        }
+        if (resp && resp.ok === true) {
+          setDecisionStatus("ok", "✓ 準備完了");
+          resolve(true);
+          return;
+        }
+        setDecisionStatus("err", "失敗: " + ((resp && resp.error) || "不明なエラー"));
+        resolve(false);
+      });
+    } catch (e) {
+      setDecisionStatus("err", "送信エラー: " + (e?.message || e));
+      resolve(false);
+    }
+  });
+}
+
+async function loadDecisionSetting() {
+  const toggle = $("decision-enabled");
+  if (!toggle) return;
+  const stored = await chrome.storage.local.get("decisionEnabled");
+  const enabled = stored.decisionEnabled === true;
+  toggle.checked = enabled;
+  if (!enabled) {
+    setDecisionStatus("unknown", "未有効");
+    return;
+  }
+  const mlOn = (await chrome.storage.local.get("mlEnabled")).mlEnabled === true;
+  if (!mlOn) {
+    // The gate only skips an NER call, so with NER off it does nothing.
+    setDecisionStatus("unknown", "ML 検出が無効です");
+    return;
+  }
+  setDecisionStatus("checking", "判定モデル準備中…");
+  prewarmDecision();
 }
 
 // Three Hugging Face Hub origins the bundled NER model fetches its
@@ -745,6 +853,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (engineEl) engineEl.textContent = v;
   } catch (_) {}
   loadAllowlist();
+  buildTintPalette();
+  loadChatTint();
   loadEnabled();
   loadInteractive();
   loadUiMode();
@@ -771,6 +881,24 @@ document.addEventListener("DOMContentLoaded", () => {
     const file = e.target.files && e.target.files[0];
     if (file) importAllowlist(file);
     e.target.value = "";
+  });
+
+  // 背景色: 色見本は押したらすぐ保存。任意の色は選び終わったとき (change) と、
+  // ドラッグ中は 0.25 秒止まったときに保存する (開いているタブを毎回塗り直さないため)
+  $("chat-tint-palette").addEventListener("change", (e) => {
+    if (e.target && e.target.name === "chat-tint") saveChatTint(e.target.value);
+  });
+  $("chat-tint-custom-radio").addEventListener("change", () => saveChatTint($("chat-tint-custom").value));
+  let tintInputTimer = null;
+  $("chat-tint-custom").addEventListener("input", () => {
+    $("chat-tint-custom-radio").checked = true;
+    clearTimeout(tintInputTimer);
+    tintInputTimer = setTimeout(() => saveChatTint($("chat-tint-custom").value), 250);
+  });
+  $("chat-tint-custom").addEventListener("change", () => {
+    $("chat-tint-custom-radio").checked = true;
+    clearTimeout(tintInputTimer);
+    saveChatTint($("chat-tint-custom").value);
   });
 
   $("opt-enabled").addEventListener("change", (e) => {
@@ -859,6 +987,32 @@ document.addEventListener("DOMContentLoaded", () => {
       await chrome.storage.local.set({ mlEnabled: true });
       setMlStatus("checking", "モデルを取得中… (初回 10-90 秒)");
       prewarmMl();
+      // The gate is meaningless without NER (it only skips an NER call).
+      loadDecisionSetting();
     });
   }
+
+  // Decision-gate toggle. Nothing to download — the model is in the
+  // package — so ON is unconditional. It is only offered while ML is on.
+  const decisionToggle = $("decision-enabled");
+  if (decisionToggle) {
+    decisionToggle.addEventListener("change", async (e) => {
+      if (!e.target.checked) {
+        await chrome.storage.local.set({ decisionEnabled: false });
+        setDecisionStatus("unknown", "未有効");
+        return;
+      }
+      const mlOn = (await chrome.storage.local.get("mlEnabled")).mlEnabled === true;
+      if (!mlOn) {
+        e.target.checked = false;
+        setDecisionStatus("unknown", "ML 検出を先に有効化してください");
+        return;
+      }
+      await chrome.storage.local.set({ decisionEnabled: true });
+      setDecisionStatus("checking", "判定モデル準備中…");
+      prewarmDecision();
+    });
+  }
+
+  loadDecisionSetting();
 });
