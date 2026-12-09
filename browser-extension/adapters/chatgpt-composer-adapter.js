@@ -367,27 +367,47 @@
     return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   }
 
-  // ChatGPT の入力欄が、ページのほかの表示に覆われているか (D-SC-36)。見えている範囲の 1 行目の高さの中ほどで、
-  // 幅の 25%・50%・75% の 3 点を調べる。自分の部品と、点が要素自身の箱の外にある要素 (トップレイヤーの透明な
-  // ::backdrop。ChatGPT のファイルのパネルのつまみなど。:modal は除く) を飛ばした、いちばん上の要素が、
-  // <html>・<body> か ChatGPT の入力欄の form の中なら覆われていない。1 点でも覆われていたら覆われている
-  function coveredByPage(r) {
+  // ChatGPT の入力欄が、ページのほかの表示に覆われているか (D-SC-45。D-SC-36 の改訂、P-SC-30)。見えている範囲の 1 行目の
+  // 高さの中ほどで、幅の 25%・50%・75% の 3 点を調べる。数えるのは次の 2 だけ。
+  //   (1) 保護入力欄より手前に載っている表示 (aboveHost。top layer に乗る :modal と host に勝つ z の板)
+  //   (2) 保護入力欄の下で、利用者がいま操作中の表示 (フォーカスがその中にあるもの)
+  // 保護入力欄は z が最大なので、うしろに隠れた板・透明度 0 の板・クリックの通らない板は覆わない。自分の部品と
+  // ChatGPT の入力欄の form の部品も数えない。<html>・<body> まで来たらその点は覆われていない。
+  // 動作ログ用の説明 (タグ名・popover・role・モーダルか・その点がその箱の中だったか)。ページ側の文字は入れない
+  const describeCover = (el, inBox) => ({
+    tag: el.tagName.toLowerCase(),
+    popover: el.hasAttribute("popover") ? (el.getAttribute("popover") || "auto") : "",
+    role: el.getAttribute("role") || "",
+    modal: el.matches(":modal"),
+    overlap: inBox === true,
+  });
+  // 保護入力欄より手前に載っている表示だけを数える (P-SC-30)。host の z-index (Z) は最大なので、ページ側の
+  // うしろの板にも透明度 0 の板にも覆われない。数えるのは top layer に乗る表示 (:modal) と、host に勝つ z の板。
+  const aboveHost = (el) => {
+    if (el.matches(":modal")) return true;
+    const cs = getComputedStyle(el);
+    if (cs.position === "static") return false; // static の要素には z-index が効かない
+    const z = Number(cs.zIndex);
+    return Number.isFinite(z) && z > Number(Z);
+  };
+  function coverBlocker(r) {
     const root = native.closest("form") || native.parentElement;
+    const a = document.activeElement;
     const y = r.top + Math.min(r.height / 2, 18);
     for (const fx of [0.25, 0.5, 0.75]) {
       const x = r.left + r.width * fx;
       if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
       for (const el of document.elementsFromPoint(x, y)) {
         if (el.closest("[data-pii-guard], [data-pii-guard-secure]")) continue;
-        const b = el.getBoundingClientRect();
-        const inBox = x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
-        if (!inBox && !el.matches(":modal")) continue;
         if (el === document.documentElement || el === document.body) break;
-        if (root && root.contains(el)) break;
-        return true;
+        if (root && root.contains(el)) continue;
+        // (2) は ChatGPT の入力欄も含む箱 (会話全体のようなもの) を除く。さもないとどの器にも当たる
+        if (!aboveHost(el) && !(a && (el === a || el.contains(a)) && !el.contains(native))) continue;
+        const b = el.getBoundingClientRect();
+        return describeCover(el, x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
       }
     }
-    return false;
+    return null;
   }
   // 覆われたら保護入力欄を見せない (visibility:hidden はクリックも受けない)。覆いが消えたとき、覆われている間に
   // ChatGPT の入力欄にフォーカスが来ていて、今フォーカスがどこにも無い (<body>) か ChatGPT の入力欄にあれば、
@@ -447,8 +467,14 @@
       }
     }
     // ページのほかの表示に覆われているか (D-SC-36)。覆われている間は見せない (D-SC-37)
-    const cov = coveredByPage(r);
-    if (cov !== covered) setCovered(cov);
+    const blocker = coverBlocker(r);
+    const cov = !!blocker;
+    if (cov !== covered) {
+      setCovered(cov);
+      if (window.PiiGuardDiagLog) {
+        window.PiiGuardDiagLog.log("composer.covered", { state: cov ? "covered" : "clear", layers: blocker ? [blocker] : [] });
+      }
+    }
     if (up !== raisedUp) {
       raisedUp = up;
       if (up) nativeCap = 0; // 上に伸ばす間は、見えている範囲を上限にしない

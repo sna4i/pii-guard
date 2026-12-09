@@ -1,5 +1,5 @@
 // tests/integration/verify-chatgpt-loggedout.mjs — 実際の ChatGPT (ログインなし) で、
-// アイコンの位置と、オンのときの背景色と、アイコンでのオン/オフを確かめる
+// アイコンの位置と、アイコンでのオン/オフを確かめる
 // (docs/composer-toggle.md T-18)。ログインなしの画面は入力欄の段に隙間が無いので、
 // アイコンは下の段ではなく入力欄の箱の右の外側に浮かせる (D-30)。
 //
@@ -15,16 +15,11 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const TINT = require("../../browser-extension/tint.js");
 
 const [EXT_ARG, SHOT_DIR] = process.argv.slice(2);
 if (!EXT_ARG) { console.error("usage: node tests/integration/verify-chatgpt-loggedout.mjs <unpacked-dir> [screenshot-dir]"); process.exit(2); }
 const EXT = path.resolve(EXT_ARG);
 const HOST = 'div[data-pii-guard="composer-toggle"]';
-const COLOR = "#3b82f6";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pii-chatgpt-"));
 let ctx;
@@ -51,7 +46,7 @@ try {
   });
   const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent("serviceworker", { timeout: 25000 }));
   await sw.evaluate(async () => { for (let i = 0; i < 100; i++) { const s = await chrome.storage.local.get(["enabled"]); if (typeof s.enabled === "boolean") return; await new Promise((r) => setTimeout(r, 100)); } });
-  await sw.evaluate(() => chrome.storage.local.set({ __pii_guard_e2e: true, enabled: true, chatTint: null }));
+  await sw.evaluate(() => chrome.storage.local.set({ __pii_guard_e2e: true, enabled: true }));
   const p = await ctx.newPage();
   const errs = [];
   p.on("pageerror", (e) => { if (String(e).includes("pii-guard") || String(e).includes("chrome-extension://")) errs.push(String(e)); });
@@ -77,22 +72,12 @@ try {
     await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-on.png"), clip: { x: box[0] - 20, y: Math.max(0, box[1] - 60), width: box[2] + 80, height: box[3] + 80 } });
   }
 
-  console.log("オンのときの背景色:");
-  const base = s.mainBg;
-  await sw.evaluate((c) => chrome.storage.local.set({ chatTint: c }), COLOR);
-  await p.waitForTimeout(1500);
-  s = await state(p);
-  const expected = TINT.tintedBackground(COLOR, base);
-  check(expected && s.mainBg === expected, `チャットの背景が選んだ色を混ぜた色になる (${base} → ${s.mainBg}、期待 ${expected})`);
-  if (SHOT_DIR) await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-tinted.png") });
-
   console.log("アイコンでオフにする:");
   await p.waitForTimeout(600);
   await p.mouse.click(s.toggle[0] + s.toggle[2] / 2, s.toggle[1] + s.toggle[3] / 2);
   await p.waitForTimeout(1200);
   s = await state(p);
   check(s.enabled === "false" && (await sw.evaluate(() => chrome.storage.local.get("enabled").then((x) => x.enabled))) === false, "本物のクリックでオフになる");
-  check(s.mainBg === base, `オフにすると背景が元に戻る (${s.mainBg})`);
   if (SHOT_DIR && box) {
     await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-off.png"), clip: { x: box[0] - 20, y: Math.max(0, box[1] - 60), width: box[2] + 80, height: box[3] + 80 } });
   }

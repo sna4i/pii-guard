@@ -138,13 +138,13 @@ try {
   });
   const oldDay = await sw.evaluate(() => self.__oldDay);
   check((await logKeys(sw)).includes("diagLog:" + oldDay), `15 日前のログを入れた (${oldDay})`);
-  await sw.evaluate(() => chrome.storage.local.set({ chatTint: "#22c55e" })); // 設定の変更が記録され、そのときに古い日が消える
+  await sw.evaluate(() => chrome.storage.local.set({ uiMode: "modal" })); // 設定の変更が記録され、そのときに古い日が消える
   await p.waitForTimeout(1500);
   const keysAfter = await logKeys(sw);
   check(!keysAfter.includes("diagLog:" + oldDay), "新しい記録を書くと、15 日前のログは消える");
   const days = await sw.evaluate(() => chrome.storage.local.get("diagLogDays").then((s) => s.diagLogDays));
   check(Array.isArray(days) && !days.includes(oldDay), "日付の一覧からも外れる");
-  check((await logEntries(sw)).some((e) => e.code === "settings.changed" && e.d.what === "tint"), "設定の変更 (背景色) が、値なしで記録される");
+  check((await logEntries(sw)).some((e) => e.code === "settings.changed" && e.d.what === "mode"), "設定の変更 (動作モード) が、値なしで記録される");
 
   console.log("T-LG-07 設定画面の「ログ」タブ:");
   const opt = await ctx.newPage();
