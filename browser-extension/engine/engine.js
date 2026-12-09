@@ -56,11 +56,53 @@
   //
   // map[i] is the original index that normalised character i came from;
   // one trailing sentinel lets a half-open end offset map back too.
+  //
+  // 加えて 2 つの揺れを正規化テキスト側だけで吸収する (元テキストは変えない):
+  //  - 見えない文字 (ゼロ幅スペース・ゼロ幅非結合子/結合子・単語結合子・BOM・
+  //    ソフトハイフン)。Web・PDF・チャットからのコピペで「090​1234​5678」のように
+  //    数字や名前の間に紛れ込み、すべてのパターンをすり抜けていた。正規化テキスト
+  //    からは落とし、map で元の座標を保つので、マスク範囲は見えない文字ごと覆う。
+  //  - 数字に挟まれたハイフン類 (IME の「ー」、‐ ‑ ‒ – — ― − ﹣)。NFKC が「-」に寄せる
+  //    のは全角の「－」だけなので、「090ー1234ー5678」を電話番号として拾えなかった。
+  //    数字の間に限って「-」に揃える (カタカナ語の「ゲーム」の「ー」は触らない)。
+  //  - 1 桁ずつ空白で区切った数字 (「0 9 0-1 2 3 4-5 6 7 8」「1 2 3 4 5 6 7 8 9 0 1 2」)。1 桁の数字が
+  //    1 つの空白 (半角・全角) で 3 つ以上並ぶ並びに限って、正規化テキストからその空白を落とす
+  //    (F-EG-07)。拾うかどうかは各パターンの形と検査 (電話の形・Luhn・検査数字・ラベル) が決めるので、
+  //    数を数えるだけの「1 2 3」などは詰めても何も拾わない。
+  // どれも含まない普通の文では norm === text のままで、照合は従来の高速パスを通る。
+  const INVISIBLE_RE = /[­​-‍⁠﻿]/;
+  const DIGIT_DASH_RE = /^[ー‐-―−﹣]$/;
+  function nextIsDigit(text, j) {
+    while (j < text.length && INVISIBLE_RE.test(text[j])) j++;
+    return j < text.length && /^[0-9]/.test(text[j].normalize("NFKC"));
+  }
+  // 1 桁の数字が 1 つの空白で 2 つ以上並ぶ並び。3 桁以上か、ハイフン類で次の数字のかたまりに
+  // つながる (「0 3-1 2 3 4-…」の市外局番) ときだけ詰める。
+  const SPACED_DIGITS_RE = /(?<![0-9０-９])[0-9０-９](?:[ \u3000][0-9０-９])+(?![0-9０-９])/g;
+  const DASH_NEAR_RE = /^[-－ー‐-―−﹣]\s?[0-9０-９]/;
+  function spacedDigitGaps(text) {
+    if (!/[0-9０-９][ \u3000][0-9０-９]/.test(text)) return null;
+    const drop = new Set();
+    SPACED_DIGITS_RE.lastIndex = 0;
+    let m;
+    while ((m = SPACED_DIGITS_RE.exec(text)) !== null) {
+      const digits = (m[0].length + 1) / 2;
+      const end = m.index + m[0].length;
+      const joined = DASH_NEAR_RE.test(text.slice(end, end + 3)) ||
+        /[0-9０-９]\s?[-－ー‐-―−﹣]$/.test(text.slice(Math.max(0, m.index - 3), m.index));
+      if (digits < 3 && !joined) continue;
+      for (let k = 1; k < m[0].length; k += 2) drop.add(m.index + k); // 数字と数字の間の空白
+    }
+    return drop.size ? drop : null;
+  }
   function nfkcWithMap(text) {
     let norm = "";
     const map = [];
     let i = 0;
+    const gaps = spacedDigitGaps(text);
     while (i < text.length) {
+      if (INVISIBLE_RE.test(text[i])) { i += 1; continue; } // 落とす (map に載せない)
+      if (gaps && gaps.has(i)) { i += 1; continue; }       // 1 桁ずつ区切った数字の間の空白
       let consumed = 1;
       let n = text[i].normalize("NFKC");
       if (i + 1 < text.length) {
@@ -69,6 +111,7 @@
         const pair = (text[i] + text[i + 1]).normalize("NFKC");
         if (pair.length === 1) { n = pair; consumed = 2; }
       }
+      if (DIGIT_DASH_RE.test(n) && /[0-9]$/.test(norm) && nextIsDigit(text, i + consumed)) n = "-";
       for (let k = 0; k < n.length; k++) map.push(i);
       norm += n;
       i += consumed;
@@ -227,17 +270,27 @@
 
   // Async variant: same as runPipeline but also invokes the ML detector
   // (transformers.js NER via the service worker) when opts.mlEnabled is
-  // truthy. ML failures degrade silently — regex/dict detections always
-  // survive even if the SW is asleep / WASM hasn't loaded yet.
-  async function runPipelineAsync(text, opts, deps) {
+  // truthy. ML failures degrade — regex/dict detections always survive
+  // even if the SW is asleep / WASM hasn't loaded yet — and the wait is
+  // capped (opts.mlTimeoutMs, docs/release-1.7.1.md D-SC-09) so a model
+  // that is still loading can never stall a send. Returns { dets, ml };
+  // ml.status is "off" / "ok" / "timeout" / "error" / "unavailable"
+  // (onnx-detector.js) so callers can tell the user when ML was skipped.
+  async function runPipelineWithMl(text, opts, deps) {
     let dets = collectRawDetections(text, opts, deps);
+    let ml = { status: "off" };
     if (opts.mlEnabled && deps.onnxDetector) {
       try {
-        const mlDets = await deps.onnxDetector.detectViaMl(text);
+        const r = await deps.onnxDetector.detectViaMl(text, { timeoutMs: opts.mlTimeoutMs });
+        ml = { status: r && typeof r.status === "string" ? r.status : "error" };
+        const mlDets = r && Array.isArray(r.detections) ? r.detections : [];
         if (mlDets.length > 0) dets = dets.concat(mlDets);
-      } catch (_) { /* fall through with regex-only */ }
+      } catch (_) { ml = { status: "error" }; /* fall through with regex-only */ }
     }
-    return finishPipeline(dets, opts, deps);
+    return { dets: finishPipeline(dets, opts, deps), ml };
+  }
+  async function runPipelineAsync(text, opts, deps) {
+    return (await runPipelineWithMl(text, opts, deps)).dets;
   }
 
   // 「意味として機密」な文の警告。**検出 span とは別枠で返す**。
@@ -277,9 +330,9 @@
     }
     const kws = opts.forceMaskKeywords || deps.forceMask.DEFAULT_KEYWORDS;
     const cats = opts.forceMaskCategories || deps.forceMask.DEFAULT_CATEGORIES;
-    const dets = opts.mlEnabled
-      ? await runPipelineAsync(text, opts, deps)
-      : runPipeline(text, opts, deps);
+    const { dets, ml } = opts.mlEnabled
+      ? await runPipelineWithMl(text, opts, deps)
+      : { dets: runPipeline(text, opts, deps), ml: { status: "off" } };
     let agg = deps.aggregate.aggregateDetections(dets);
     const fired = deps.forceMask.detectForceMaskTrigger(text, kws);
     const forced = deps.forceMask.resolveForcedCategories(fired, cats);
@@ -288,6 +341,7 @@
       original_text: text, aggregated: agg, audit_id: generateAuditId(),
       force_masked_categories: forced,
       confidential: collectConfidential(text, opts, deps),
+      ml,
     };
   }
 
@@ -295,9 +349,9 @@
   async function maskSanitize(text, options) {
     const opts = options || {};
     const deps = resolveDeps();
-    const dets = opts.mlEnabled
-      ? await runPipelineAsync(text, opts, deps)
-      : runPipeline(text, opts, deps);
+    const { dets, ml } = opts.mlEnabled
+      ? await runPipelineWithMl(text, opts, deps)
+      : { dets: runPipeline(text, opts, deps), ml: { status: "off" } };
     const sanitized = deps.aggregate.applyTagMask(text, dets);
     const enriched = dets.map((d) => ({
       entity_type: d.entity_type, start: d.start, end: d.end, score: d.score,
@@ -309,6 +363,7 @@
       original_length: text.length, sanitized_text: sanitized,
       detections: enriched, forwarded: false,
       confidential: collectConfidential(text, opts, deps),
+      ml,
     };
   }
 
