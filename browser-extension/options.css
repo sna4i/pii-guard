@@ -57,6 +57,9 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* hidden 属性を、作者の display の指定 (main の flex など) より優先する。F-173-01 */
+[hidden] { display: none !important; }
+
 main {
   max-width: 720px;
   margin: 0 auto;

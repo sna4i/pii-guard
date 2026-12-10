@@ -151,10 +151,14 @@ try {
   opt.on("console", (m) => extConsole.push(`options ${m.type()}: ${m.text().slice(0, 120)}`));
   await opt.goto(`chrome-extension://${extId}/options.html`); await opt.waitForTimeout(800);
   check(await opt.evaluate(() => !document.getElementById("tab-settings").hidden && document.getElementById("tab-log").hidden), "最初は「設定」のタブが開く");
+  // hidden 属性の値ではなく、実際に見えているかを当てる (F-173-01: main の display が [hidden] に勝っていた)
+  const shown = (id) => opt.evaluate((k) => getComputedStyle(document.getElementById(k)).display !== "none", id);
+  check(await shown("tab-settings") && !(await shown("tab-log")), "最初は「設定」のパネルだけが見える (ログのパネルは見えない)");
   await opt.click("#tabbtn-log"); await opt.waitForTimeout(800);
   const rows = () => opt.evaluate(() => [...document.querySelectorAll("#log-rows tr")].map((tr) => [...tr.children].map((td) => td.textContent)));
   let r = await rows();
   check(await opt.evaluate(() => document.getElementById("tab-settings").hidden && !document.getElementById("tab-log").hidden), "「ログ」を押すとログのタブに切り替わる");
+  check(!(await shown("tab-settings")) && await shown("tab-log"), "「ログ」を押すと、ログのパネルだけが見える (設定のパネルは見えない)");
   check(r.some((c) => /送信を伏せ字にしました/.test(c[3]) && c[2] === "chatgpt.com"), "送信を伏せ字にした記録が、場所つきで出る");
   check(r.some((c) => /入力欄のアイコンへのクリックを受け付けませんでした/.test(c[3]) && c[1] === "注意"), "受け付けなかったクリックが「注意」として出る");
   check(r.some((c) => /ページ側から報告/.test(c[3])), "ページの世界からの記録には「ページ側から報告」と添える");
