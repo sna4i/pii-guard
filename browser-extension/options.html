@@ -11,6 +11,8 @@
       <span class="version" id="version">v0.4.0</span>
     </header>
 
+    <p id="disclaimer" class="disclaimer">PII Guard は、個人情報を見つけて伏せ字にするのを助ける道具です。すべての個人情報を見つけられるわけではありません。送る前に、内容をご自身でも確かめてください。</p>
+
     <nav class="tabs" role="tablist" aria-label="設定画面のタブ">
       <button type="button" class="tab" role="tab" id="tabbtn-settings" aria-controls="tab-settings" aria-selected="true">設定</button>
       <button type="button" class="tab" role="tab" id="tabbtn-log" aria-controls="tab-log" aria-selected="false" tabindex="-1">ログ</button>
@@ -44,6 +46,7 @@
           <button id="export-btn" type="button" class="btn-secondary">JSON でエクスポート</button>
           <input type="file" id="import-file" accept=".json" hidden />
           <button id="import-btn" type="button" class="btn-secondary">JSON からインポート</button>
+          <button id="template-btn" type="button" class="btn-secondary">テンプレートを保存</button>
           <button id="clear-btn" type="button" class="btn-danger">全削除</button>
         </div>
       </section>
