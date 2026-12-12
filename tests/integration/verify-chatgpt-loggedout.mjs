@@ -6,6 +6,8 @@
 // ログインなしの https://chatgpt.com/ を、拡張機能を読み込んだブラウザで開く。
 // 入力欄には何も書かず、何も送信しない。ログイン後の画面は作りが違うので、
 // そちらはモックの E2E (e2e-composer-toggle.mjs) と利用者の目視で確かめる。
+// ログインなしの画面の作りは 2026-12-12 に変わった (下の段のある並び。アイコンは段に載る)。
+// 2026-10-18 の形 (段の隙間が無く、箱の右に浮かせる) でも同じ検査が通る書き方にしてある。
 //
 // 外部のサイトに依存するので、通常のテスト一式には入れない。リリース前に流す。
 //
@@ -54,20 +56,30 @@ try {
   await p.waitForTimeout(10000);
 
   console.log("アイコンの位置:");
-  // ログインなしの画面は、入力欄の段が列の幅を決め打ちした CSS Grid で、下の段に場所取りを
-  // 入れる隙間が無い。入力欄の箱の右の外側に浮かせる (下の段への配置はログイン後の画面だけ)
+  // ログインなしの画面は 2 通りある。旧い作り (下の段の隙間が無い CSS Grid) では入力欄の箱の右の外側に
+  // 浮かせ、2026-12-12 の作り (下の段がある並び) ではボタンの列に載せる。どちらでも、入力欄の文には
+  // 重ならず、サイトのボタンにも重ならないこと。浮かせる形のときは、入力欄の箱の外にあること
   let s = await state(p);
-  const box = await p.evaluate(() => {
-    const ta = document.querySelector("textarea#mobile-composer-prompt");
+  const geo = await p.evaluate((sel) => {
+    const ta = document.querySelector("#prompt-textarea, textarea#mobile-composer-prompt, div.ProseMirror");
     const f = ta && ta.closest("form");
     if (!f) return null;
     const b = f.getBoundingClientRect();
-    return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)];
-  });
+    const r = (e) => { const q = e.getBoundingClientRect(); return [Math.round(q.left), Math.round(q.top), Math.round(q.width), Math.round(q.height)]; };
+    const ov = (a, c) => !(a[0] + a[2] <= c[0] || c[0] + c[2] <= a[0] || a[1] + a[3] <= c[1] || c[1] + c[3] <= a[1]);
+    const buttons = [...f.querySelectorAll("button")].map((e) => ({ label: (e.getAttribute("aria-label") || e.textContent || "").trim().slice(0, 14), r: r(e) }));
+    return { box: [b.left, b.top, b.width, b.height].map(Math.round), editor: r(ta), buttons };
+  }, HOST);
+  const box = geo && geo.box;
+  const overlaps = (a, c) => !!(a && c && !(a[0] + a[2] <= c[0] || c[0] + c[2] <= a[0] || a[1] + a[3] <= c[1] || c[1] + c[3] <= a[1]));
+  const hitButtons = geo ? geo.buttons.filter((x) => overlaps(s.toggle, x.r)).map((x) => x.label) : [];
   check(s.host, "アイコンが出る");
-  check(s.docked === "false" && !s.spacer, `下の段には何も入れず、浮かせる (docked=${s.docked})`);
-  check(s.toggle && box && s.toggle[0] >= box[0] + box[2], `入力欄の箱に重ならず、その右の外側に出る (toggle=${JSON.stringify(s.toggle)} 箱=${JSON.stringify(box)})`);
-  check(s.toggle && box && Math.abs((s.toggle[1] + s.toggle[3] / 2) - (box[1] + box[3] / 2)) <= 2, "縦は入力欄の箱の中央にそろう");
+  check(s.docked === "false" ? !s.spacer : !!s.spacer, `浮かせる形 (docked=${s.docked}) なら場所取りを入れない`);
+  check(s.toggle && geo && !overlaps(s.toggle, geo.editor), `入力欄の文に重ならない (toggle=${JSON.stringify(s.toggle)} 文=${JSON.stringify(geo && geo.editor)})`);
+  check(hitButtons.length === 0, `サイトのボタンに重ならない (重なり: ${hitButtons.join(", ") || "なし"})`);
+  // 2026-12-12 の作りでは、アイコンは箱の中の段の、文の右に載る (箱の外ではない)。文より右にあること
+  check(s.toggle && geo && s.toggle[0] >= geo.editor[0] + geo.editor[2], `文より右に出る (toggle=${JSON.stringify(s.toggle)} 文=${JSON.stringify(geo && geo.editor)})`);
+  check(s.toggle && box && Math.abs((s.toggle[1] + s.toggle[3] / 2) - (box[1] + box[3] / 2)) <= 20, "縦は入力欄の箱の近くにそろう");
   if (SHOT_DIR && box) {
     await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-on.png"), clip: { x: box[0] - 20, y: Math.max(0, box[1] - 60), width: box[2] + 80, height: box[3] + 80 } });
   }
