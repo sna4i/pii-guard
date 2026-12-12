@@ -61,6 +61,16 @@ test("T-SC-45 入力欄に重なるパネルが出たら隠れ、閉じたら戻
   await sleep(1600); // 見回り (1 秒ごと) をまたがせる
   const s = await hostState(page);
   assert.equal(s.vis, "hidden", `パネルが入力欄に重なっているのに隠れていない (${JSON.stringify(g)})`);
+  // 使用性: 重なっている所のクリックはパネルに届く (保護入力欄が吸わない)
+  const reach = await page.evaluate(() => {
+    const p = document.getElementById("__panel");
+    const hr = document.querySelector("[data-pii-guard-secure]").getBoundingClientRect();
+    const pr = p.getBoundingClientRect();
+    const x = Math.max(pr.left, hr.left) + 30, y = Math.max(pr.top, hr.top) + 30;
+    const top = document.elementFromPoint(x, y);
+    return { hit: top ? top.id || top.tagName : null, inPanel: !!(top && top.closest("#__panel")) };
+  });
+  assert.ok(reach.inPanel, `重なりの中のいちばん上がパネルでない (${JSON.stringify(reach)})`);
   await closePanel(page);
   await sleep(1600);
   assert.equal((await hostState(page)).vis, "visible", "パネルを閉じたあと戻っていない");
