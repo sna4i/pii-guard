@@ -64,6 +64,7 @@
   let sizeObserver = null;    // 入力欄と form の大きさの変化 (並びが替わる間の動き) を見る (D-SC-30)
   // ChatGPT の入力欄が、ページのほかの表示 (ダイアログ、メニュー) に覆われているか (D-SC-36)。覆われている間は
   // 保護入力欄を見せない。覆われている間に来たフォーカスは外し、覆いが消えたら保護入力欄に移す (D-SC-37)
+  let focusing = false;    // focusComposer を回している最中 (付け直しの focusin の戻りを防ぐ、RED-A)
   let covered = false;
   let refocusWhenUncovered = false;
   // 上に伸ばしている間の見た目。会話の上に重なった板に見えるように、角丸と薄い縁と影を付ける
@@ -767,14 +768,33 @@
   // 保護入力欄にフォーカスを移す (D-SC-38)。iframe の要素の focus() を同じ処理の中で呼ぶ (連絡路の状態に頼らず、
   // ChatGPT の入力欄に文字が入る隙を作らない)。続けて、文の欄へのフォーカスを連絡路で頼む (iframe の中で最後に
   // フォーカスがあった所が文の欄でないときのため)。連絡が切れたあとは、知らせのボタンへ (D-SC-21)
+  //
+  // フォーカスがページ側で <body> などから飛んでいるとき (新しい会話を送って ChatGPT が入力欄を作り直した直後など) は、
+  // 同じ処理の中で ChatGPT の入力欄を一度経てから iframe へ渡す (RED-A)。iframe に直行すると、Chrome の中で
+  // ページ側の IME の文脈 (フォーカスされた編集要素の言語) が決まらず、Windows の日本語入力で変換が効かなくなる。
+  // 既にページ側の入力欄か iframe にフォーカスがあるときは、余計な移し替えをしない (フォーカスを動かすと IME が切れる)
   function focusComposer() {
     dropNativeSelection();
     if (orphaned) { if (staleButton) try { staleButton.focus(); } catch (_) {} return; }
+    // 付け直しの blur→focus でも focusin が出て、この関数へ戻ってくる。同じ処理を回さない (RED-A)
+    if (focusing) return;
+    focusing = true;
+    try { moveFocusToComposer(); } finally { focusing = false; }
+    if (boundary) boundary.post("focus", {});
+  }
+  function moveFocusToComposer() {
     // ページの側から iframe にフォーカスを渡すのは、保護入力欄の準備ができてから。読み込み中の iframe (別のプロセス) に
     // 渡すと、Chrome の中でキー入力の行き先がずれ、打った文字がどこにも入らないことがある (負荷をかけた繰り返しで確認)。
     // 準備の前は、準備ができたときに iframe の中から文の欄にフォーカスしてもらう (ready の受け口)
-    if (iframe && scReady) { try { iframe.focus(); } catch (_) {} }
-    if (boundary) boundary.post("focus", {});
+    if (iframe && scReady) {
+      const a = document.activeElement;
+      const inNative = !!native && (a === native || native.contains(a));
+      if (native && !inNative && a !== iframe) { try { native.focus({ preventScroll: true }); } catch (_) {} }
+      // ChatGPT の入力欄に既にフォーカスがある (focusin を受けてここへ来た) ときも、一度外して付け直す。付け直しで
+      // focus event が出て、Chrome がページ側の編集要素の IME の文脈を作ってから iframe に渡せる (RED-A)
+      else if (inNative) { try { native.blur(); native.focus({ preventScroll: true }); } catch (_) {} }
+      try { iframe.focus(); } catch (_) {}
+    }
   }
   // ページの選択範囲が ChatGPT の入力欄の中に残っていたら消す (D-SC-39)。残っていると、ページがフォーカスを取り戻すとき
   // (保護入力欄をクリックした瞬間など) に、Chrome が選択範囲のある ChatGPT の入力欄にフォーカスを戻し、打った文字が
