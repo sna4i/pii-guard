@@ -64,6 +64,7 @@
   let sizeObserver = null;    // 入力欄と form の大きさの変化 (並びが替わる間の動き) を見る (D-SC-30)
   // ChatGPT の入力欄が、ページのほかの表示 (ダイアログ、メニュー) に覆われているか (D-SC-36)。覆われている間は
   // 保護入力欄を見せない。覆われている間に来たフォーカスは外し、覆いが消えたら保護入力欄に移す (D-SC-37)
+  let focusing = false;    // focusComposer を回している最中 (付け直しの focusin の戻りを防ぐ、RED-A)
   let covered = false;
   let refocusWhenUncovered = false;
   // 上に伸ばしている間の見た目。会話の上に重なった板に見えるように、角丸と薄い縁と影を付ける
@@ -367,27 +368,55 @@
     return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   }
 
-  // ChatGPT の入力欄が、ページのほかの表示に覆われているか (D-SC-36)。見えている範囲の 1 行目の高さの中ほどで、
-  // 幅の 25%・50%・75% の 3 点を調べる。自分の部品と、点が要素自身の箱の外にある要素 (トップレイヤーの透明な
-  // ::backdrop。ChatGPT のファイルのパネルのつまみなど。:modal は除く) を飛ばした、いちばん上の要素が、
-  // <html>・<body> か ChatGPT の入力欄の form の中なら覆われていない。1 点でも覆われていたら覆われている
-  function coveredByPage(r) {
+  // ChatGPT の入力欄が、ページのほかの表示に覆われているか (D-SC-45。D-SC-36 の改訂、P-SC-30)。見えている範囲の 1 行目の
+  // 高さの中ほどで、幅の 25%・50%・75% の 3 点を調べる。数えるのは次の 2 だけ。
+  //   (1) 保護入力欄より手前に載っている表示 (aboveHost。top layer に乗る :modal と host に勝つ z の板)
+  //   (2) 保護入力欄の下で、利用者がいま操作中の表示 (フォーカスがその中にあるもの)
+  // 保護入力欄は z が最大なので、うしろに隠れた板・透明度 0 の板・クリックの通らない板は覆わない。自分の部品と
+  // ChatGPT の入力欄の form の部品も数えない。<html>・<body> まで来たらその点は覆われていない。
+  // 動作ログ用の説明 (タグ名・popover・role・モーダルか・その点がその箱の中だったか)。ページ側の文字は入れない
+  const describeCover = (el, inBox) => ({
+    tag: el.tagName.toLowerCase(),
+    popover: el.hasAttribute("popover") ? (el.getAttribute("popover") || "auto") : "",
+    role: el.getAttribute("role") || "",
+    modal: el.matches(":modal"),
+    overlap: inBox === true,
+  });
+  // 保護入力欄より手前に載っている表示だけを数える (P-SC-30)。host の z-index (Z) は最大なので、ページ側の
+  // うしろの板にも透明度 0 の板にも覆われない。数えるのは top layer に乗る表示 (:modal) と、host に勝つ z の板。
+  const aboveHost = (el) => {
+    if (el.matches(":modal")) return true;
+    const cs = getComputedStyle(el);
+    if (cs.position === "static") return false; // static の要素には z-index が効かない
+    const z = Number(cs.zIndex);
+    return Number.isFinite(z) && z > Number(Z);
+  };
+  // host より低い層でも、入力欄の上に開くパネルは、入力欄の面に覆われて中身が読めなくなる
+  // (実物 2026-12-12: 入力欄の右下の「思考量」を押すと開くモデルのパネル。下半分が隠れる)。
+  // popover か、ダイアログ・メニューの役割を持つもので、入力欄の箱と重なるものを覆いとして数える
+  const PANEL_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox"]);
+  const overlapsInput = (b, r) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+  const lowerPanel = (el, r) =>
+    (el.hasAttribute("popover") || PANEL_ROLES.has(el.getAttribute("role") || "")) && overlapsInput(el.getBoundingClientRect(), r);
+  function coverBlocker(r) {
     const root = native.closest("form") || native.parentElement;
+    const a = document.activeElement;
     const y = r.top + Math.min(r.height / 2, 18);
     for (const fx of [0.25, 0.5, 0.75]) {
       const x = r.left + r.width * fx;
       if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
       for (const el of document.elementsFromPoint(x, y)) {
         if (el.closest("[data-pii-guard], [data-pii-guard-secure]")) continue;
-        const b = el.getBoundingClientRect();
-        const inBox = x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
-        if (!inBox && !el.matches(":modal")) continue;
         if (el === document.documentElement || el === document.body) break;
-        if (root && root.contains(el)) break;
-        return true;
+        if (root && root.contains(el)) continue;
+        // (2) は ChatGPT の入力欄も含む箱 (会話全体のようなもの) を除く。さもないとどの器にも当たる。
+        // (3) は host より低い層でも入力欄に重なるパネル (モデルの選択など) を数える
+        if (!aboveHost(el) && !lowerPanel(el, r) && !(a && (el === a || el.contains(a)) && !el.contains(native))) continue;
+        const b = el.getBoundingClientRect();
+        return describeCover(el, x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
       }
     }
-    return false;
+    return null;
   }
   // 覆われたら保護入力欄を見せない (visibility:hidden はクリックも受けない)。覆いが消えたとき、覆われている間に
   // ChatGPT の入力欄にフォーカスが来ていて、今フォーカスがどこにも無い (<body>) か ChatGPT の入力欄にあれば、
@@ -447,8 +476,14 @@
       }
     }
     // ページのほかの表示に覆われているか (D-SC-36)。覆われている間は見せない (D-SC-37)
-    const cov = coveredByPage(r);
-    if (cov !== covered) setCovered(cov);
+    const blocker = coverBlocker(r);
+    const cov = !!blocker;
+    if (cov !== covered) {
+      setCovered(cov);
+      if (window.PiiGuardDiagLog) {
+        window.PiiGuardDiagLog.log("composer.covered", { state: cov ? "covered" : "clear", layers: blocker ? [blocker] : [] });
+      }
+    }
     if (up !== raisedUp) {
       raisedUp = up;
       if (up) nativeCap = 0; // 上に伸ばす間は、見えている範囲を上限にしない
@@ -741,14 +776,33 @@
   // 保護入力欄にフォーカスを移す (D-SC-38)。iframe の要素の focus() を同じ処理の中で呼ぶ (連絡路の状態に頼らず、
   // ChatGPT の入力欄に文字が入る隙を作らない)。続けて、文の欄へのフォーカスを連絡路で頼む (iframe の中で最後に
   // フォーカスがあった所が文の欄でないときのため)。連絡が切れたあとは、知らせのボタンへ (D-SC-21)
+  //
+  // フォーカスがページ側で <body> などから飛んでいるとき (新しい会話を送って ChatGPT が入力欄を作り直した直後など) は、
+  // 同じ処理の中で ChatGPT の入力欄を一度経てから iframe へ渡す (RED-A)。iframe に直行すると、Chrome の中で
+  // ページ側の IME の文脈 (フォーカスされた編集要素の言語) が決まらず、Windows の日本語入力で変換が効かなくなる。
+  // 既にページ側の入力欄か iframe にフォーカスがあるときは、余計な移し替えをしない (フォーカスを動かすと IME が切れる)
   function focusComposer() {
     dropNativeSelection();
     if (orphaned) { if (staleButton) try { staleButton.focus(); } catch (_) {} return; }
+    // 付け直しの blur→focus でも focusin が出て、この関数へ戻ってくる。同じ処理を回さない (RED-A)
+    if (focusing) return;
+    focusing = true;
+    try { moveFocusToComposer(); } finally { focusing = false; }
+    if (boundary) boundary.post("focus", {});
+  }
+  function moveFocusToComposer() {
     // ページの側から iframe にフォーカスを渡すのは、保護入力欄の準備ができてから。読み込み中の iframe (別のプロセス) に
     // 渡すと、Chrome の中でキー入力の行き先がずれ、打った文字がどこにも入らないことがある (負荷をかけた繰り返しで確認)。
     // 準備の前は、準備ができたときに iframe の中から文の欄にフォーカスしてもらう (ready の受け口)
-    if (iframe && scReady) { try { iframe.focus(); } catch (_) {} }
-    if (boundary) boundary.post("focus", {});
+    if (iframe && scReady) {
+      const a = document.activeElement;
+      const inNative = !!native && (a === native || native.contains(a));
+      if (native && !inNative && a !== iframe) { try { native.focus({ preventScroll: true }); } catch (_) {} }
+      // ChatGPT の入力欄に既にフォーカスがある (focusin を受けてここへ来た) ときも、一度外して付け直す。付け直しで
+      // focus event が出て、Chrome がページ側の編集要素の IME の文脈を作ってから iframe に渡せる (RED-A)
+      else if (inNative) { try { native.blur(); native.focus({ preventScroll: true }); } catch (_) {} }
+      try { iframe.focus(); } catch (_) {}
+    }
   }
   // ページの選択範囲が ChatGPT の入力欄の中に残っていたら消す (D-SC-39)。残っていると、ページがフォーカスを取り戻すとき
   // (保護入力欄をクリックした瞬間など) に、Chrome が選択範囲のある ChatGPT の入力欄にフォーカスを戻し、打った文字が

@@ -63,7 +63,7 @@ function hostOf(url) {
 }
 // 設定の変更 (値は残さず、何を変えたかだけ)。オン/オフは、変えた画面 (アイコン、メニュー、設定画面) が残す
 const SETTING_KINDS = {
-  maskAllowlist: "allowlist", maskForceList: "forcelist", chatTint: "tint", uiMode: "mode", interactive: "mode",
+  maskAllowlist: "allowlist", maskForceList: "forcelist", uiMode: "mode", interactive: "mode",
   localLlmEnabled: "llm", localLlmUrl: "llm", localLlmModel: "llm", localLlmMode: "llm", localLlmTimeoutMs: "llm",
   mlEnabled: "engine", secureComposerEnabled: "secure-composer",
 };

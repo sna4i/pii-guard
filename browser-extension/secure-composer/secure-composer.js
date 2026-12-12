@@ -406,10 +406,22 @@
   const PASTE_FALLBACK = "添付できなかったよ。＋ ボタンかドラッグ&ドロップで添付してね。";
   editor.addEventListener("paste", (e) => {
     const cd = e.clipboardData;
-    if (!cd || !cd.files || cd.files.length === 0) return;
-    if (Array.prototype.includes.call(cd.types || [], "text/plain")) return;
+    if (!cd) return;
+    if (cd.files && cd.files.length > 0 && !Array.prototype.includes.call(cd.types || [], "text/plain")) {
+      e.preventDefault();
+      attachPasted(Array.from(cd.files));
+      return;
+    }
+    // 文字だけ、または文字も一緒に貼ったとき (Excel のセル等) は文字だけを貼る (F-SC-31)。
+    // default insert に頼ると、focus が page 側の非編集要素 (iframe の host 要素) に乗っているあいだは何処にも入らない
+    // (P-SC-29)。ここで caret の位置へ明示的に insert して input を走らせる (RED-C・RED-D contract)。
+    const text = cd.getData("text/plain");
+    if (!text) return;
     e.preventDefault();
-    attachPasted(Array.from(cd.files));
+    const a = editor.selectionStart, b = editor.selectionEnd;
+    editor.value = editor.value.slice(0, a) + text + editor.value.slice(b);
+    try { editor.setSelectionRange(a + text.length, a + text.length); } catch (_) { /* caret が読めない環境 */ }
+    editor.dispatchEvent(new InputEvent("input", { bubbles: true }));
   });
   function toBase64(file) {
     return new Promise((resolve, reject) => {

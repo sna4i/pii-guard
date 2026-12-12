@@ -78,6 +78,30 @@ async function exportAllowlist() {
   URL.revokeObjectURL(url);
 }
 
+// 取り込み用のテンプレート (F-173-02)。maskAllowlist は空にしておく: 例をそのまま入れると、
+// 手を入れずに取り込んだ人の除外リスト (= 伏せない語) に例が入ってしまうため。
+// importAllowlist は maskAllowlist だけを読むので、_説明 と _例 は取り込まれない。
+function buildAllowlistTemplate() {
+  return {
+    "_説明":
+      "伏せ字にしたくない語を、maskAllowlist の [ ] の中に \"語\" の形で、カンマで区切って 1 つずつ書いてください。" +
+      "ここに書いた語は、個人情報として見つかっても伏せ字にならずに送られます。" +
+      "_説明 と _例 は取り込まれません。例を使うときは、maskAllowlist に書き写してください。",
+    "_例": ["株式会社サンプル商事", "Project Phoenix", "東京本社", "sample-team@example.com"],
+    maskAllowlist: [],
+  };
+}
+
+function downloadAllowlistTemplate() {
+  const blob = new Blob([JSON.stringify(buildAllowlistTemplate(), null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "pii-guard-allowlist-template.json";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function importAllowlist(file) {
   try {
     const text = await file.text();
@@ -97,60 +121,6 @@ async function importAllowlist(file) {
   } catch (err) {
     alert("インポート失敗: " + (err && err.message ? err.message : err));
   }
-}
-
-// --- マスキングがオンのときの背景色 (1.6.0、docs/composer-toggle.md D-26) ---------
-// 色見本は tint.js の PRESETS から作る。見本の左右は、明るい表示と暗い表示で実際に
-// 付く色。保存するのは "#rrggbb" か null (「なし」) だけ。
-
-const TINT_PREVIEW_LIGHT = "#ffffff";
-const TINT_PREVIEW_DARK = "#212121";
-
-function buildTintPalette() {
-  const T = window.PiiGuardTint;
-  const box = $("chat-tint-palette");
-  if (!T || !box) return;
-  for (const it of [{ name: "なし", hex: "" }, ...T.PRESETS]) {
-    const label = document.createElement("label");
-    label.className = "swatch";
-    label.title = it.name;
-    const input = document.createElement("input");
-    input.type = "radio";
-    input.name = "chat-tint";
-    input.value = it.hex;
-    const chip = document.createElement("span");
-    chip.className = it.hex ? "chip" : "chip none";
-    for (const base of [TINT_PREVIEW_LIGHT, TINT_PREVIEW_DARK]) {
-      const half = document.createElement("span");
-      half.className = "half";
-      half.style.background = it.hex ? T.tintedBackground(it.hex, base) : base;
-      chip.appendChild(half);
-    }
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = it.name;
-    label.append(input, chip, name);
-    box.appendChild(label);
-  }
-}
-
-function showTint(value) {
-  const preset = [...document.querySelectorAll('#chat-tint-palette input[name="chat-tint"]')]
-    .find((r) => r.value === (value || ""));
-  if (preset) { preset.checked = true; return; }
-  $("chat-tint-custom-radio").checked = true;
-  $("chat-tint-custom").value = value;
-}
-
-async function loadChatTint() {
-  const T = window.PiiGuardTint;
-  const { chatTint } = await chrome.storage.local.get("chatTint");
-  showTint(T ? T.normalizeTint(chatTint) : null);
-}
-
-async function saveChatTint(value) {
-  const T = window.PiiGuardTint;
-  await chrome.storage.local.set({ chatTint: T ? T.normalizeTint(value) : null });
 }
 
 // --- Settings (mirrors popup) ------------------------------------------
@@ -429,6 +399,26 @@ function populateModels(models) {
 // the default 4k-8k context. Both values come from Ollama's public
 // model cards and in-house measurements.
 const RECOMMENDED_MODELS = [
+  // 超軽量 (F-173-06)。size は ollama.com/library の各タグの表示 (2026-12-10 に確かめた)。
+  // VRAM は測っていないので持たない (表には「CPU 向け」と出す)。
+  {
+    name: "qwen2.5:0.5b",
+    size: "398 MB",
+    desc: "超軽量 · 日本語対応 · 精度は低め",
+    badge: { label: "超軽量", cls: "b-ultralight" },
+  },
+  {
+    name: "qwen3:0.6b",
+    size: "523 MB",
+    desc: "超軽量 · 日本語対応 · 精度は低め",
+    badge: { label: "超軽量", cls: "b-ultralight" },
+  },
+  {
+    name: "gemma3:1b",
+    size: "806 MB",
+    desc: "超軽量 · Google · 日本語の精度は未確認",
+    badge: { label: "超軽量", cls: "b-ultralight" },
+  },
   {
     name: "qwen3:1.7b",
     size: "1.1 GB",
@@ -503,7 +493,7 @@ function renderRecommendList(installedModels) {
     const size = document.createElement("span");
     size.className = "llm-recommend-size";
     size.title = "ダウンロードサイズ · VRAM 使用量 (推定)";
-    size.textContent = `${rec.size} / VRAM ${rec.vram}`;
+    size.textContent = rec.vram ? `${rec.size} / VRAM ${rec.vram}` : `${rec.size} / CPU 向け`;
 
     const desc = document.createElement("div");
     desc.className = "llm-recommend-desc";
@@ -795,8 +785,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (engineEl) engineEl.textContent = v;
   } catch (_) {}
   loadAllowlist();
-  buildTintPalette();
-  loadChatTint();
   loadEnabled();
   loadInteractive();
   loadUiMode();
@@ -818,29 +806,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("clear-btn").addEventListener("click", clearAllowlist);
   $("export-btn").addEventListener("click", exportAllowlist);
+  $("template-btn").addEventListener("click", downloadAllowlistTemplate);
   $("import-btn").addEventListener("click", () => $("import-file").click());
   $("import-file").addEventListener("change", (e) => {
     const file = e.target.files && e.target.files[0];
     if (file) importAllowlist(file);
     e.target.value = "";
-  });
-
-  // 背景色: 色見本は押したらすぐ保存。任意の色は選び終わったとき (change) と、
-  // ドラッグ中は 0.25 秒止まったときに保存する (開いているタブを毎回塗り直さないため)
-  $("chat-tint-palette").addEventListener("change", (e) => {
-    if (e.target && e.target.name === "chat-tint") saveChatTint(e.target.value);
-  });
-  $("chat-tint-custom-radio").addEventListener("change", () => saveChatTint($("chat-tint-custom").value));
-  let tintInputTimer = null;
-  $("chat-tint-custom").addEventListener("input", () => {
-    $("chat-tint-custom-radio").checked = true;
-    clearTimeout(tintInputTimer);
-    tintInputTimer = setTimeout(() => saveChatTint($("chat-tint-custom").value), 250);
-  });
-  $("chat-tint-custom").addEventListener("change", () => {
-    $("chat-tint-custom-radio").checked = true;
-    clearTimeout(tintInputTimer);
-    saveChatTint($("chat-tint-custom").value);
   });
 
   $("opt-enabled").addEventListener("change", (e) => {
