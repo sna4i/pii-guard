@@ -204,3 +204,6 @@ footer a {
 footer a:hover {
   text-decoration: underline;
 }
+
+/* 注意書き (F-173-05) */
+.disclaimer { margin: 8px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }

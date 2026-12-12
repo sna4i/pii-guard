@@ -57,6 +57,9 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* 注意書き (F-173-05)。どちらのタブでも見えるよう、タブの外に置く */
+.disclaimer { max-width: 720px; margin: 0 auto 12px; padding: 8px 12px; border-left: 3px solid var(--border); color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+
 /* hidden 属性を、作者の display の指定 (main の flex など) より優先する。F-173-01 */
 [hidden] { display: none !important; }
 
@@ -419,6 +422,7 @@ main {
   text-align: center;
 }
 .llm-recommend-badge.b-recommend { background: rgba(22, 163, 74, 0.15); color: #16a34a; }
+.llm-recommend-badge.b-ultralight { background: rgba(13, 148, 136, 0.15); color: #0d9488; }
 .llm-recommend-badge.b-light     { background: rgba(59, 130, 246, 0.15); color: #3b82f6; }
 .llm-recommend-badge.b-high      { background: rgba(168, 85, 247, 0.18); color: #a855f7; }
 .llm-recommend-badge.b-top       { background: rgba(217, 119, 6, 0.18); color: #d97706; }
