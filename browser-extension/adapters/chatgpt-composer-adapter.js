@@ -391,6 +391,13 @@
     const z = Number(cs.zIndex);
     return Number.isFinite(z) && z > Number(Z);
   };
+  // host より低い層でも、入力欄の上に開くパネルは、入力欄の面に覆われて中身が読めなくなる
+  // (実物 2026-12-12: 入力欄の右下の「思考量」を押すと開くモデルのパネル。下半分が隠れる)。
+  // popover か、ダイアログ・メニューの役割を持つもので、入力欄の箱と重なるものを覆いとして数える
+  const PANEL_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox"]);
+  const overlapsInput = (b, r) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+  const lowerPanel = (el, r) =>
+    (el.hasAttribute("popover") || PANEL_ROLES.has(el.getAttribute("role") || "")) && overlapsInput(el.getBoundingClientRect(), r);
   function coverBlocker(r) {
     const root = native.closest("form") || native.parentElement;
     const a = document.activeElement;
@@ -402,8 +409,9 @@
         if (el.closest("[data-pii-guard], [data-pii-guard-secure]")) continue;
         if (el === document.documentElement || el === document.body) break;
         if (root && root.contains(el)) continue;
-        // (2) は ChatGPT の入力欄も含む箱 (会話全体のようなもの) を除く。さもないとどの器にも当たる
-        if (!aboveHost(el) && !(a && (el === a || el.contains(a)) && !el.contains(native))) continue;
+        // (2) は ChatGPT の入力欄も含む箱 (会話全体のようなもの) を除く。さもないとどの器にも当たる。
+        // (3) は host より低い層でも入力欄に重なるパネル (モデルの選択など) を数える
+        if (!aboveHost(el) && !lowerPanel(el, r) && !(a && (el === a || el.contains(a)) && !el.contains(native))) continue;
         const b = el.getBoundingClientRect();
         return describeCover(el, x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
       }
