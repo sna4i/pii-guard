@@ -222,7 +222,7 @@ push する前の検査 (端末のパス・個人情報・秘密情報) は [pre
 |---|---|---|
 | `PERSON` / `PROPER_NOUN_PERSON` | 常に critical | 「田中太郎」 |
 | `ORGANIZATION` / `COMPANY` / `PROPER_NOUN_ORG` | surface に `株式会社` `㈱` `有限会社` `㈲` `合同会社` `合資会社` を含む | 「株式会社アクメ」「アクメ㈱」 |
-| `EMAIL_ADDRESS` | surface が `user@host.tld` 形式 (ドメイン付き) | `tanaka@acme.com` |
+| `EMAIL_ADDRESS` | surface が `user@host.tld` 形式 (ドメイン付き) | `tanaka@example.com` |
 
 ### PERSON 偽陽性フィルタ
 
