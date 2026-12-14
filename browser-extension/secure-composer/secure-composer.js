@@ -29,7 +29,10 @@
   const dl = (code, d) => { if (DLG) DLG.log(code, d); };
   const errorFields = (e) => (DLG ? DLG.errorFields(e, "secure-composer") : {});
   if (DLG) DLG.captureErrors("secure-composer");
-  let composing = false;         // IME 変換中
+  let lastCompositionEnd = -Infinity; // 最後に変換が終わった時刻 (performance.now)
+  // 変換が終わってからこの時間の内に来た Enter は、確定の Enter とみなして送らない (D-SC-46)。
+  // 人が確定してから送るまでに、これより短い間で Enter を打ち直すことはない
+  const ENTER_AFTER_COMPOSITION_MS = 50;
   let lastReportedHeight = 0;
   let lastReportedEmpty = true;
   // 高さの上限 (px)。iframe の中の vh や innerHeight は iframe 自身の高さなので、ページ側 (アダプタ) が
@@ -356,19 +359,23 @@
     const a = document.activeElement;
     if (!a || a === document.body || a === document.documentElement) { try { editor.focus(); } catch (_) {} }
   });
-  editor.addEventListener("compositionstart", () => { composing = true; });
-  editor.addEventListener("compositionend", () => { composing = false; });
+  editor.addEventListener("compositionend", () => { lastCompositionEnd = performance.now(); });
   editor.addEventListener("input", () => {
     if (machine.is("SECURE_READY", "SENT", "MASKING_FAILED")) machine.to("EDITING");
     autosize();
     if (!settings.enabled) scheduleDraftScan();
   });
+  // Enter の振り分け (D-SC-46)。変換の確定の Enter は送らず、それ以外の Enter は送る。
+  // 確定かどうかは、ブラウザが変換中と言っているか (isComposing) と、変換が終わった直後か (変換を先に終えてから
+  // Enter の keydown を出す IME のため) だけで決める。keyCode 229 と、compositionstart から数えた変換中の印には
+  // 頼らない (1.7.3 までは頼っていた)。Windows で IME の状態が崩れると、変換していない Enter が 229 で届いたり、変換の終わりが届かずに
+  // 印が残ったりして、Enter で送れなくなる (送信ボタンでは送れる、1.7.1〜1.7.3)
   editor.addEventListener("keydown", (e) => {
-    // IME 変換確定の Enter を送信にしない (keyCode 229 / isComposing)
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !composing && e.keyCode !== 229) {
-      e.preventDefault();
-      submit();
-    }
+    if (e.key !== "Enter" || e.shiftKey) return;
+    if (e.isComposing) return;
+    if (performance.now() - lastCompositionEnd < ENTER_AFTER_COMPOSITION_MS) return;
+    e.preventDefault();
+    submit();
   });
 
   // ---- ファイルのドラッグ/貼り付け (F-SC-13) ---------------------------------------
