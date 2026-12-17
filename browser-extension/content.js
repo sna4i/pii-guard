@@ -23,18 +23,17 @@
 
   const TAG_IN = "mask-mcp-inpage";   // injected → content
   const TAG_OUT = "mask-mcp-content"; // content → injected
-  // チャネルは isolated world 側で作り、injected.js の読み込みが終わってから渡す。
-  // ページが先に偽のチャネルを登録して、設定や検出応答を奪うことを防ぐ。
-  const CHANNEL_TOKEN = crypto.randomUUID();
-  const privateChannel = new MessageChannel();
-  let pagePort = privateChannel.port1;
-  const pageOutbox = [];
+  // ページの世界 (injected.js) との専用の通信路 (D-CH-01)。window のメッセージはページのスクリプトも読み書きできるので、
+  // 設定・検出結果・下書きは流さない。MessagePort を、ページのスクリプトが 1 つも動いていないうちに手渡す:
+  // manifest の content_scripts は、ページの世界の一式 (world: "MAIN") → この一式の順に並べてあり、どちらも
+  // document_start に動く。dispatchEvent は同期なので、手渡しはこの行の中で終わり、あとから来たページには見えない
+  const channel = new MessageChannel();
+  const pagePort = channel.port1;
   function postToPage(message) {
-    const payload = { ...message, token: CHANNEL_TOKEN };
-    if (!pagePort) { pageOutbox.push(payload); return; }
-    try { pagePort.postMessage(payload); } catch (_) {}
+    try { pagePort.postMessage(message); } catch (_) {}
   }
   pagePort.onmessage = (event) => handlePageData(event.data);
+  window.dispatchEvent(new MessageEvent("pii-guard:port", { ports: [channel.port2] }));
 
   // 動作ログ (docs/diagnostic-log.md)。コンソールには何も書かない (R-LG-01)
   const DL = window.PiiGuardDiagLog;
@@ -105,63 +104,7 @@
     await probeGateway();
   })();
 
-  // 1) Inject the page-world scripts in order:
-  //    ``review-modal.js`` and ``sidebar.js`` must run before
-  //    ``injected.js`` so the helper namespaces are already attached
-  //    to ``window.__localMaskMCP.{reviewModal,sidebar}`` by the time
-  //    the fetch hook tries to call them. ``document_start`` runs
-  //    before any page script, so all three hooks are installed before
-  //    the first fetch leaves the page. The ``async = false`` flag
-  //    preserves source order despite the dynamic insertion.
-  function injectScript(file) {
-    const el = document.createElement("script");
-    el.src = chrome.runtime.getURL(file) + (file === "injected.js" ? "?channel=" + encodeURIComponent(CHANNEL_TOKEN) : "");
-    el.async = false;
-    (document.head || document.documentElement).appendChild(el);
-    el.addEventListener("load", () => {
-      el.remove();
-      if (file === "injected.js") {
-        window.postMessage({ source: TAG_OUT, type: "__pii_channel", token: CHANNEL_TOKEN }, "*", [privateChannel.port2]);
-      }
-    });
-  }
-  // Engine modules are loaded BEFORE review-modal / sidebar / injected.js
-  // so window.__localMaskMCP.engine is ready by the time injected.js's
-  // first fetch intercept fires. Order matters: the leaf modules (no
-  // cross-engine deps) must load before engine.js and the final
-  // bundle.js launcher that flips engine.ready = true.
-  // Each file is a MV3-safe script (no ES6 import / eval).
-  //
-  // v1.2.0: LLM engine files (surrogates.js, llm-prompts.js) now ship
-  // to the Chrome Web Store build as well. Any LAN/localhost fetch they
-  // eventually drive is gated by `optional_host_permissions: ["http://*/*"]`
-  // in manifest.store.json — the user must approve that host at runtime
-  // from the options page before the LLM proxy paths can succeed.
-  const ENGINE_FILES = [
-    // dictionaries.js must load BEFORE patterns.js — patterns.js references
-    // dicts.JP_SURNAME_RE etc. at BUILTIN_PATTERNS construction time.
-    "engine/dictionaries.js",
-    "engine/patterns.js",
-    "engine/classification.js",
-    "engine/severity.js",
-    "engine/categories.js",
-    "engine/aggregate.js",
-    "engine/force-mask.js",
-    "engine/blocklist.js",
-    "engine/user-force-mask.js",
-    "engine/onnx-detector.js",
-    "engine/confidential.js",
-    "engine/surrogates.js",
-    "engine/llm-prompts.js",
-    "engine/engine.js",
-    "engine/bundle.js",
-  ];
-  for (const f of ENGINE_FILES) injectScript(f);
-  injectScript("review-modal.js");
-  injectScript("sidebar.js");
-  // 原文の持ち出しガード (F-EG-01〜04)。injected.js が使うので先に読む
-  injectScript("security/egress-guard.js");
-  injectScript("injected.js");
+  // ページの世界の部品 (エンジン・確認画面・injected.js) は、manifest の world: "MAIN" で読み込む (1.7.7、D-CH-01)。
 
   // Push the current ``interactive`` + ``uiMode`` preferences into
   // MAIN world as soon as we can. The injected script reads them off
@@ -324,14 +267,11 @@
     setTimeout(() => resolve({ values: [], drafts: [] }), 1500);
   });
 
-  // 2) Handle page-world requests. Public window messages are accepted for
-  // compatibility, but replies never go back through that visible channel.
+  // injected.js から専用の通信路で届いた依頼
   function handlePageData(data) {
     if (!data || data.source !== TAG_IN) return;
 
     if (data.type === "diag-log") { forwardPageLog(data.entry); return; }
-    const publicTypes = new Set(["detection-count", "add-allowlist", "add-forcelist", "remove-forcelist"]);
-    if (!publicTypes.has(data.type) && data.token !== CHANNEL_TOKEN) return;
 
     // Allowlist add (no id — fire-and-forget write to chrome.storage).
     // 除外リストと常に伏せる語の変更 (サイドバーから)。ページ側 (MAIN world) からの
@@ -405,9 +345,12 @@
       }
     }
   }
+  const PUBLIC_TYPES = new Set(["diag-log", "add-allowlist", "add-forcelist", "remove-forcelist"]);
   function handlePageEvent(event) {
     if (event.source !== window) return;
-    handlePageData(event.data);
+    const data = event.data;
+    // window のメッセージはページも送れる。受けるのは、動作ログと、利用者の確認を経て保存するリストの変更だけ
+    if (data && PUBLIC_TYPES.has(data.type)) handlePageData(data);
   }
   window.addEventListener("message", handlePageEvent);
 

@@ -488,9 +488,9 @@ local LLM)" for the v0.5.0-dev build) → Remove.
 
 ```
 browser-extension/
-  manifest.json      MV3 manifest (host_permissions, scripts, icons,
-                     web_accessible_resources for engine/*.js)
-  content.js         Isolated-world bridge (chrome.* access + postMessage relay;
+  manifest.json      MV3 manifest (host_permissions, icons, content scripts for
+                     the page world (world: MAIN) and the isolated world)
+  content.js         Isolated-world bridge (chrome.* access + private MessagePort;
                      also routes LLM_FETCH to service worker)
   injected.js        Main-world fetch/XHR/WebSocket hooks + per-service adapters
                      + dispatch by uiMode (sidebar | modal) + LLM merge logic

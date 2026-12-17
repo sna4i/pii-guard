@@ -222,7 +222,7 @@ Each detection carries `category` (display bucket), `classification` (linguistic
 |---|---|---|
 | `PERSON` / `PROPER_NOUN_PERSON` | Always critical | "田中太郎" |
 | `ORGANIZATION` / `COMPANY` / `PROPER_NOUN_ORG` | Surface contains `株式会社`, `㈱`, `有限会社`, `㈲`, `合同会社`, `合資会社` | "株式会社アクメ", "アクメ㈱" |
-| `EMAIL_ADDRESS` | Surface in `user@host.tld` shape | `tanaka@acme.com` |
+| `EMAIL_ADDRESS` | Surface in `user@host.tld` shape | `tanaka@example.com` |
 
 ### PERSON false-positive filter
 
