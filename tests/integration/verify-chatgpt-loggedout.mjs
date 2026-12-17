@@ -1,11 +1,13 @@
 // tests/integration/verify-chatgpt-loggedout.mjs — 実際の ChatGPT (ログインなし) で、
-// アイコンの位置と、オンのときの背景色と、アイコンでのオン/オフを確かめる
+// アイコンの位置と、アイコンでのオン/オフを確かめる
 // (docs/composer-toggle.md T-18)。ログインなしの画面は入力欄の段に隙間が無いので、
 // アイコンは下の段ではなく入力欄の箱の右の外側に浮かせる (D-30)。
 //
 // ログインなしの https://chatgpt.com/ を、拡張機能を読み込んだブラウザで開く。
 // 入力欄には何も書かず、何も送信しない。ログイン後の画面は作りが違うので、
 // そちらはモックの E2E (e2e-composer-toggle.mjs) と利用者の目視で確かめる。
+// ログインなしの画面の作りは 2026-12-12 に変わった (下の段のある並び。アイコンは段に載る)。
+// 2026-10-18 の形 (段の隙間が無く、箱の右に浮かせる) でも同じ検査が通る書き方にしてある。
 //
 // 外部のサイトに依存するので、通常のテスト一式には入れない。リリース前に流す。
 //
@@ -15,16 +17,11 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const TINT = require("../../browser-extension/tint.js");
 
 const [EXT_ARG, SHOT_DIR] = process.argv.slice(2);
 if (!EXT_ARG) { console.error("usage: node tests/integration/verify-chatgpt-loggedout.mjs <unpacked-dir> [screenshot-dir]"); process.exit(2); }
 const EXT = path.resolve(EXT_ARG);
 const HOST = 'div[data-pii-guard="composer-toggle"]';
-const COLOR = "#3b82f6";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pii-chatgpt-"));
 let ctx;
@@ -51,7 +48,7 @@ try {
   });
   const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent("serviceworker", { timeout: 25000 }));
   await sw.evaluate(async () => { for (let i = 0; i < 100; i++) { const s = await chrome.storage.local.get(["enabled"]); if (typeof s.enabled === "boolean") return; await new Promise((r) => setTimeout(r, 100)); } });
-  await sw.evaluate(() => chrome.storage.local.set({ __pii_guard_e2e: true, enabled: true, chatTint: null }));
+  await sw.evaluate(() => chrome.storage.local.set({ __pii_guard_e2e: true, enabled: true }));
   const p = await ctx.newPage();
   const errs = [];
   p.on("pageerror", (e) => { if (String(e).includes("pii-guard") || String(e).includes("chrome-extension://")) errs.push(String(e)); });
@@ -59,32 +56,33 @@ try {
   await p.waitForTimeout(10000);
 
   console.log("アイコンの位置:");
-  // ログインなしの画面は、入力欄の段が列の幅を決め打ちした CSS Grid で、下の段に場所取りを
-  // 入れる隙間が無い。入力欄の箱の右の外側に浮かせる (下の段への配置はログイン後の画面だけ)
+  // ログインなしの画面は 2 通りある。旧い作り (下の段の隙間が無い CSS Grid) では入力欄の箱の右の外側に
+  // 浮かせ、2026-12-12 の作り (下の段がある並び) ではボタンの列に載せる。どちらでも、入力欄の文には
+  // 重ならず、サイトのボタンにも重ならないこと。浮かせる形のときは、入力欄の箱の外にあること
   let s = await state(p);
-  const box = await p.evaluate(() => {
-    const ta = document.querySelector("textarea#mobile-composer-prompt");
+  const geo = await p.evaluate((sel) => {
+    const ta = document.querySelector("#prompt-textarea, textarea#mobile-composer-prompt, div.ProseMirror");
     const f = ta && ta.closest("form");
     if (!f) return null;
     const b = f.getBoundingClientRect();
-    return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)];
-  });
+    const r = (e) => { const q = e.getBoundingClientRect(); return [Math.round(q.left), Math.round(q.top), Math.round(q.width), Math.round(q.height)]; };
+    const ov = (a, c) => !(a[0] + a[2] <= c[0] || c[0] + c[2] <= a[0] || a[1] + a[3] <= c[1] || c[1] + c[3] <= a[1]);
+    const buttons = [...f.querySelectorAll("button")].map((e) => ({ label: (e.getAttribute("aria-label") || e.textContent || "").trim().slice(0, 14), r: r(e) }));
+    return { box: [b.left, b.top, b.width, b.height].map(Math.round), editor: r(ta), buttons };
+  }, HOST);
+  const box = geo && geo.box;
+  const overlaps = (a, c) => !!(a && c && !(a[0] + a[2] <= c[0] || c[0] + c[2] <= a[0] || a[1] + a[3] <= c[1] || c[1] + c[3] <= a[1]));
+  const hitButtons = geo ? geo.buttons.filter((x) => overlaps(s.toggle, x.r)).map((x) => x.label) : [];
   check(s.host, "アイコンが出る");
-  check(s.docked === "false" && !s.spacer, `下の段には何も入れず、浮かせる (docked=${s.docked})`);
-  check(s.toggle && box && s.toggle[0] >= box[0] + box[2], `入力欄の箱に重ならず、その右の外側に出る (toggle=${JSON.stringify(s.toggle)} 箱=${JSON.stringify(box)})`);
-  check(s.toggle && box && Math.abs((s.toggle[1] + s.toggle[3] / 2) - (box[1] + box[3] / 2)) <= 2, "縦は入力欄の箱の中央にそろう");
+  check(s.docked === "false" ? !s.spacer : !!s.spacer, `浮かせる形 (docked=${s.docked}) なら場所取りを入れない`);
+  check(s.toggle && geo && !overlaps(s.toggle, geo.editor), `入力欄の文に重ならない (toggle=${JSON.stringify(s.toggle)} 文=${JSON.stringify(geo && geo.editor)})`);
+  check(hitButtons.length === 0, `サイトのボタンに重ならない (重なり: ${hitButtons.join(", ") || "なし"})`);
+  // 2026-12-12 の作りでは、アイコンは箱の中の段の、文の右に載る (箱の外ではない)。文より右にあること
+  check(s.toggle && geo && s.toggle[0] >= geo.editor[0] + geo.editor[2], `文より右に出る (toggle=${JSON.stringify(s.toggle)} 文=${JSON.stringify(geo && geo.editor)})`);
+  check(s.toggle && box && Math.abs((s.toggle[1] + s.toggle[3] / 2) - (box[1] + box[3] / 2)) <= 20, "縦は入力欄の箱の近くにそろう");
   if (SHOT_DIR && box) {
     await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-on.png"), clip: { x: box[0] - 20, y: Math.max(0, box[1] - 60), width: box[2] + 80, height: box[3] + 80 } });
   }
-
-  console.log("オンのときの背景色:");
-  const base = s.mainBg;
-  await sw.evaluate((c) => chrome.storage.local.set({ chatTint: c }), COLOR);
-  await p.waitForTimeout(1500);
-  s = await state(p);
-  const expected = TINT.tintedBackground(COLOR, base);
-  check(expected && s.mainBg === expected, `チャットの背景が選んだ色を混ぜた色になる (${base} → ${s.mainBg}、期待 ${expected})`);
-  if (SHOT_DIR) await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-tinted.png") });
 
   console.log("アイコンでオフにする:");
   await p.waitForTimeout(600);
@@ -92,7 +90,6 @@ try {
   await p.waitForTimeout(1200);
   s = await state(p);
   check(s.enabled === "false" && (await sw.evaluate(() => chrome.storage.local.get("enabled").then((x) => x.enabled))) === false, "本物のクリックでオフになる");
-  check(s.mainBg === base, `オフにすると背景が元に戻る (${s.mainBg})`);
   if (SHOT_DIR && box) {
     await p.screenshot({ path: path.join(SHOT_DIR, "chatgpt-off.png"), clip: { x: box[0] - 20, y: Math.max(0, box[1] - 60), width: box[2] + 80, height: box[3] + 80 } });
   }

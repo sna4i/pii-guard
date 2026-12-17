@@ -100,15 +100,18 @@ export function modalState(page) {
   });
 }
 export async function clickInShadow(page, hostSel, btnTextRe) {
-  return page.evaluate(([sel, re]) => {
+  const target = await page.evaluate(([sel, re]) => {
     const h = document.querySelector(sel);
     const sr = h && h.shadowRoot;
     if (!sr) return null;
     const b = [...sr.querySelectorAll("button")].find((x) => new RegExp(re).test(x.textContent));
     if (!b) return null;
-    b.click();
-    return b.textContent.trim();
+    const r = b.getBoundingClientRect();
+    return { text: b.textContent.trim(), x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }, [hostSel, btnTextRe.source]);
+  if (!target) return null;
+  await page.mouse.click(target.x, target.y);
+  return target.text;
 }
 export const rectsOverlap = (a, b) => !!(a && b && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]);
 export const inViewport = (r, vw, vh) => !!r && r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= vw + 1 && r[1] + r[3] <= vh + 1;

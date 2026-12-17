@@ -263,7 +263,9 @@
   // Base64 の中に値があるか (3 通りのずれ)。置き換えはできないので見つけるだけ
   function base64Cores(v) {
     const bytes = utf8(v);
-    const cores = [];
+    const exact = b64encode(bytes, { urlsafe: false, padded: true });
+    const unpadded = exact.replace(/=+$/, "");
+    const cores = [exact, unpadded, exact.replace(/\+/g, "-").replace(/\//g, "_"), unpadded.replace(/\+/g, "-").replace(/\//g, "_")];
     for (let shift = 0; shift < 3; shift++) {
       const pre = new Uint8Array(shift);
       const s = b64encode(concat([pre, bytes]), { urlsafe: false, padded: true });
@@ -302,11 +304,12 @@
     const entries = () => [...map.entries()].sort((a, b) => b[0].length - a[0].length);
     function findIn(text) {
       if (typeof text !== "string" || !text || !map.size) return [];
+      const hay = text.replace(ZW, "");
       const hits = [];
       for (const [value, e] of entries()) {
-        for (const vr of e.variants) if (text.includes(vr.text)) { hits.push({ value, kind: vr.kind, replaceable: true }); break; }
+        for (const vr of e.variants) if (hay.includes(vr.text)) { hits.push({ value, kind: vr.kind, replaceable: true }); break; }
         if (!hits.length || hits[hits.length - 1].value !== value) {
-          for (const c of e.b64) if (text.includes(c)) { hits.push({ value, kind: "base64", replaceable: false }); break; }
+          for (const c of e.b64) if (hay.includes(c)) { hits.push({ value, kind: "base64", replaceable: false }); break; }
         }
       }
       return hits;

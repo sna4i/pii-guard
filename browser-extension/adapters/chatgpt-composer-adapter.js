@@ -48,7 +48,10 @@
   let committing = false;
   let placeTimer = 0;
   let lastRect = "";
-  let iframeHeight = 0;
+  let iframeHeight = 0;       // 下書きに要る高さ (上限で切る前、D-SC-47)
+  let draftLineW = null;      // 下書きが改行の無い 1 行のときの、折り返さない文の幅 (D-SC-48)
+  let singleRoom = 0;         // 1 行の並びのときに、文を書ける幅 (D-SC-48)
+  let heightLimit = 0;        // 保護入力欄に渡す高さの上限。place() のたびに決め直す (D-SC-47)
   let draftEmpty = true;      // iframe の下書きが空か (空なら ChatGPT の入力欄の高さを元に戻す)
   let appliedMinH = 0;        // ChatGPT の入力欄に付けた高さ (px、枠と余白を含む)。0 なら付けていない
   let appliedW = 0;           // そのときの入力欄の幅 (px)
@@ -64,7 +67,9 @@
   let sizeObserver = null;    // 入力欄と form の大きさの変化 (並びが替わる間の動き) を見る (D-SC-30)
   // ChatGPT の入力欄が、ページのほかの表示 (ダイアログ、メニュー) に覆われているか (D-SC-36)。覆われている間は
   // 保護入力欄を見せない。覆われている間に来たフォーカスは外し、覆いが消えたら保護入力欄に移す (D-SC-37)
+  let focusing = false;    // focusComposer を回している最中 (付け直しの focusin の戻りを防ぐ、RED-A)
   let covered = false;
+  const SINGLE_MARGIN = 12; // 1 行の並びに戻すときの余裕 (px、D-SC-48)
   let refocusWhenUncovered = false;
   // 上に伸ばしている間の見た目。会話の上に重なった板に見えるように、角丸と薄い縁と影を付ける
   const RAISED_SHADOW = "0 0 0 1px rgba(127,127,127,0.28), 0 -6px 18px rgba(0,0,0,0.22)";
@@ -85,6 +90,14 @@
     if (r.width < 40 || r.height < 12) return false;
     const cs = getComputedStyle(el);
     return cs.visibility !== "hidden" && cs.display !== "none";
+  }
+  // ページが overlay を別の親へ移したり iframe だけを外したりした場合も、保護が外れたものとして扱う (SEC-06)
+  function overlayAttached() {
+    return !!(host && host.isConnected && host.parentElement === (document.body || document.documentElement) &&
+      iframe && iframe.isConnected && iframe.parentElement === host);
+  }
+  function overlayVisible() {
+    return overlayAttached() && visible(host) && visible(iframe);
   }
   // 送信の入力欄か (D-SC-42)。見回り (findNative) とページ全体のフォーカスの見張り (onDocFocusIn) で同じ判定を使う。
   // 会話の中の編集欄は、id が同じでも送信の欄ではない (部品を使い回したときのため)
@@ -147,6 +160,9 @@
     return TINT ? TINT.flatten(above.reverse(), base) : base;
   }
 
+  // ふだんの高さの上限 (画面の 40%、D-SC-02)
+  const softLimit = () => Math.round(window.innerHeight * 0.4);
+
   // ネイティブ入力欄の見た目を測る
   function readTheme(el) {
     const cs = getComputedStyle(el);
@@ -156,7 +172,7 @@
     const scheme = TINT && TINT.luminance(s) < 0.5 ? "dark" : "light";
     // 高さの上限 (D-SC-02): iframe の中の vh や innerHeight は iframe 自身の高さなので、ページ側で測って渡す。
     // ChatGPT の入力欄が伸びきらなかったときは、その高さを上限にする (D-SC-03)
-    const maxHeight = Math.max(24, Math.min(Math.round(window.innerHeight * 0.4), nativeCap || Infinity));
+    const maxHeight = Math.max(24, Math.min(heightLimit || softLimit(), nativeCap || Infinity));
     return {
       fontFamily: cs.fontFamily, fontSize: cs.fontSize, lineHeight: cs.lineHeight === "normal" ? "1.5" : cs.lineHeight,
       color: cs.color, caretColor: cs.caretColor && cs.caretColor !== "auto" ? cs.caretColor : cs.color,
@@ -169,7 +185,16 @@
   }
 
   function ensureHost() {
-    if (host && host.isConnected) return;
+    if (overlayAttached()) return;
+    // 同じ native 入力欄でも、壊れた overlay は作り直す。古い iframe が別の親に残っていればそちらも外す (SEC-06)
+    if (host) host.remove();
+    if (iframe) iframe.remove();
+    host = null;
+    iframe = null;
+    scReady = false;
+    covered = false;
+    raisedUp = false;
+    lastRect = "";
     host = document.createElement("div");
     host.setAttribute("data-pii-guard-secure", "1");
     host.style.cssText = `position:fixed;z-index:${Z};margin:0;padding:0;border:0;overflow:hidden;` +
@@ -302,6 +327,9 @@
   // 足した空の段落があるうちは height も付け、空の段落 (2 行分) のぶんで高くならないようにする (D-SC-28)
   function fitNativeHeight() {
     if (!native) return;
+    const limit = measureLimit();
+    if (limit !== heightLimit) { heightLimit = limit; pushTheme(); }
+    const need = Math.min(iframeHeight, limit);
     if (draftEmpty || !iframeHeight) {
       clearNativeStyle();
       if (nativeCap) { nativeCap = 0; pushTheme(); }
@@ -314,8 +342,16 @@
     const slack = w === appliedW ? 0 : (parseFloat(cs.lineHeight) || 24);
     const lost = appliedMinH > 0 && !native.style.minHeight; // ページが style を書き換えて、付けた高さが消えた
     const padded = paragraphCount(native) > 1 && onlyEmptyParagraphs(native);
+    // 文が減って 1 行の並びに収まるようになったら、空になるのを待たずに戻す (D-SC-48)。1 行の並びで折り返した
+    // 幅より少し狭いときだけ戻すので、境目で並びが行ったり来たりしない
+    if (padded && composerLayout(native) === "multiline" && draftLineW !== null && singleRoom > 0 && draftLineW <= singleRoom - SINGLE_MARGIN) {
+      clearNativeStyle();
+      if (nativeCap) { nativeCap = 0; pushTheme(); }
+      collapseNative(native);
+      return;
+    }
     const heightOff = padded !== !!native.style.height; // 足した段落が増えたか消えたのに、height が合っていない
-    if (lost || heightOff || iframeHeight > appliedMinH || iframeHeight < appliedMinH - slack) {
+    if (lost || heightOff || need > appliedMinH || need < appliedMinH - slack) {
       const extra = cs.boxSizing === "border-box" ? 0
         : (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
       // ChatGPT の入力欄のもとの min-height (2 段の並びで 40px など) を、付けたものを外して測る。下書きが低くても
@@ -323,14 +359,39 @@
       native.style.minHeight = "";
       native.style.height = "";
       const base = parseFloat(getComputedStyle(native).minHeight) || 0;
-      const target = Math.max(0, iframeHeight - extra, base);
-      appliedMinH = iframeHeight;
+      const target = Math.max(0, need - extra, base);
+      appliedMinH = need;
       appliedW = w;
       nativeStyled = true;
       native.style.minHeight = target + "px";
       native.style.height = padded ? target + "px" : "";
       native.style.overflow = padded ? "hidden" : "";
     }
+  }
+  // 保護入力欄の高さの上限 (D-SC-47)。ふだんは画面の 40%。ChatGPT の入力欄を広げたとき (「メッセージ入力欄を拡大表示」)
+  // は、入力欄を囲む箱の下の端まで使える。広げたかどうかは、箱の高さだけで決める (印の属性の名前に頼らない)。
+  // 箱が中身に合わせて伸びただけの高さを「広げた」と読み違えないように、付けた高さを外して測る
+  function measureLimit() {
+    const soft = softLimit();
+    if (freeHeight() <= soft + 4) return soft;
+    const { minHeight, height } = native.style;
+    if (nativeStyled) { native.style.minHeight = ""; native.style.height = ""; }
+    const free = Math.floor(freeHeight());
+    if (nativeStyled) { native.style.minHeight = minHeight; native.style.height = height; }
+    return Math.max(soft, free);
+  }
+  // 入力欄の上の端から、入力欄を切り取る箱 (form の中のいちばん近いもの) の内側の下の端までの高さ
+  function freeHeight() {
+    const r = visibleRect(native);
+    const form = native.closest("form");
+    for (let node = native.parentElement; form && node && node !== form; node = node.parentElement) {
+      const cs = getComputedStyle(node);
+      if (cs.overflowY === "visible" || cs.display === "contents") continue;
+      const b = node.getBoundingClientRect();
+      const bottom = b.bottom - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(cs.paddingBottom) || 0);
+      return Math.max(r.height, Math.min(bottom, window.innerHeight) - r.top);
+    }
+    return r.height;
   }
   function clearNativeStyle() {
     if (native && nativeStyled) {
@@ -367,27 +428,55 @@
     return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   }
 
-  // ChatGPT の入力欄が、ページのほかの表示に覆われているか (D-SC-36)。見えている範囲の 1 行目の高さの中ほどで、
-  // 幅の 25%・50%・75% の 3 点を調べる。自分の部品と、点が要素自身の箱の外にある要素 (トップレイヤーの透明な
-  // ::backdrop。ChatGPT のファイルのパネルのつまみなど。:modal は除く) を飛ばした、いちばん上の要素が、
-  // <html>・<body> か ChatGPT の入力欄の form の中なら覆われていない。1 点でも覆われていたら覆われている
-  function coveredByPage(r) {
+  // ChatGPT の入力欄が、ページのほかの表示に覆われているか (D-SC-45。D-SC-36 の改訂、P-SC-30)。見えている範囲の 1 行目の
+  // 高さの中ほどで、幅の 25%・50%・75% の 3 点を調べる。数えるのは次の 2 だけ。
+  //   (1) 保護入力欄より手前に載っている表示 (aboveHost。top layer に乗る :modal と host に勝つ z の板)
+  //   (2) 保護入力欄の下で、利用者がいま操作中の表示 (フォーカスがその中にあるもの)
+  // 保護入力欄は z が最大なので、うしろに隠れた板・透明度 0 の板・クリックの通らない板は覆わない。自分の部品と
+  // ChatGPT の入力欄の form の部品も数えない。<html>・<body> まで来たらその点は覆われていない。
+  // 動作ログ用の説明 (タグ名・popover・role・モーダルか・その点がその箱の中だったか)。ページ側の文字は入れない
+  const describeCover = (el, inBox) => ({
+    tag: el.tagName.toLowerCase(),
+    popover: el.hasAttribute("popover") ? (el.getAttribute("popover") || "auto") : "",
+    role: el.getAttribute("role") || "",
+    modal: el.matches(":modal"),
+    overlap: inBox === true,
+  });
+  // 保護入力欄より手前に載っている表示だけを数える (P-SC-30)。host の z-index (Z) は最大なので、ページ側の
+  // うしろの板にも透明度 0 の板にも覆われない。数えるのは top layer に乗る表示 (:modal) と、host に勝つ z の板。
+  const aboveHost = (el) => {
+    if (el.matches(":modal")) return true;
+    const cs = getComputedStyle(el);
+    if (cs.position === "static") return false; // static の要素には z-index が効かない
+    const z = Number(cs.zIndex);
+    return Number.isFinite(z) && z > Number(Z);
+  };
+  // host より低い層でも、入力欄の上に開くパネルは、入力欄の面に覆われて中身が読めなくなる
+  // (実物 2026-12-12: 入力欄の右下の「思考量」を押すと開くモデルのパネル。下半分が隠れる)。
+  // popover か、ダイアログ・メニューの役割を持つもので、入力欄の箱と重なるものを覆いとして数える
+  const PANEL_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox"]);
+  const overlapsInput = (b, r) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+  const lowerPanel = (el, r) =>
+    (el.hasAttribute("popover") || PANEL_ROLES.has(el.getAttribute("role") || "")) && overlapsInput(el.getBoundingClientRect(), r);
+  function coverBlocker(r) {
     const root = native.closest("form") || native.parentElement;
+    const a = document.activeElement;
     const y = r.top + Math.min(r.height / 2, 18);
     for (const fx of [0.25, 0.5, 0.75]) {
       const x = r.left + r.width * fx;
       if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
       for (const el of document.elementsFromPoint(x, y)) {
         if (el.closest("[data-pii-guard], [data-pii-guard-secure]")) continue;
-        const b = el.getBoundingClientRect();
-        const inBox = x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
-        if (!inBox && !el.matches(":modal")) continue;
         if (el === document.documentElement || el === document.body) break;
-        if (root && root.contains(el)) break;
-        return true;
+        if (root && root.contains(el)) continue;
+        // (2) は ChatGPT の入力欄も含む箱 (会話全体のようなもの) を除く。さもないとどの器にも当たる。
+        // (3) は host より低い層でも入力欄に重なるパネル (モデルの選択など) を数える
+        if (!aboveHost(el) && !lowerPanel(el, r) && !(a && (el === a || el.contains(a)) && !el.contains(native))) continue;
+        const b = el.getBoundingClientRect();
+        return describeCover(el, x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
       }
     }
-    return false;
+    return null;
   }
   // 覆われたら保護入力欄を見せない (visibility:hidden はクリックも受けない)。覆いが消えたとき、覆われている間に
   // ChatGPT の入力欄にフォーカスが来ていて、今フォーカスがどこにも無い (<body>) か ChatGPT の入力欄にあれば、
@@ -424,6 +513,10 @@
     fitNativeHeight();
     const r = visibleRect(native);
     if (r.width < 40 || r.height < 8) { host && (host.style.display = "none"); return; }
+    if (layout === "single-line") {
+      const cs = getComputedStyle(native);
+      singleRoom = r.width - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    }
     // 保護入力欄は ChatGPT の入力欄の見えている範囲にぴったり重ねる。要る高さに足りないとき:
     //  - 1 行の並び: ChatGPT の入力欄に空の段落を足してもらい、2 段の並びに替えてもらう (D-SC-27)。替わるまで
     //    (0.8 秒まで) は今の行に重ねたまま
@@ -439,16 +532,22 @@
       if (single ? !requestExpand() : r.height < twoLines(native)) {
         up = true;
         const bottom = r.top + r.height;
-        top = Math.max(8, bottom - Math.min(iframeHeight, Math.round(window.innerHeight * 0.4)));
+        top = Math.max(8, bottom - Math.min(iframeHeight, softLimit()));
         h = bottom - top;
       } else if (!single) {
         const cap = Math.round(r.height);
         if (cap !== nativeCap) { nativeCap = cap; pushTheme(); }
       }
-    }
+    } else if (nativeCap) { nativeCap = 0; pushTheme(); } // 要る高さが全部見えている。前の上限を残さない (D-SC-47)
     // ページのほかの表示に覆われているか (D-SC-36)。覆われている間は見せない (D-SC-37)
-    const cov = coveredByPage(r);
-    if (cov !== covered) setCovered(cov);
+    const blocker = coverBlocker(r);
+    const cov = !!blocker;
+    if (cov !== covered) {
+      setCovered(cov);
+      if (window.PiiGuardDiagLog) {
+        window.PiiGuardDiagLog.log("composer.covered", { state: cov ? "covered" : "clear", layers: blocker ? [blocker] : [] });
+      }
+    }
     if (up !== raisedUp) {
       raisedUp = up;
       if (up) nativeCap = 0; // 上に伸ばす間は、見えている範囲を上限にしない
@@ -610,7 +709,7 @@
       return r;
     });
     boundary.on("resize", (p) => {
-      if (p && typeof p.height === "number") { iframeHeight = p.height; draftEmpty = p.empty === true; schedulePlace(); }
+      if (p && typeof p.height === "number") { iframeHeight = typeof p.want === "number" ? p.want : p.height; draftEmpty = p.empty === true; draftLineW = typeof p.lineW === "number" ? p.lineW : null; schedulePlace(); }
       return true;
     });
     // F-SC-16: オフのときの下書きの検出結果 (件数と種類の名前だけ)。同じ isolated world の composer-toggle の
@@ -621,7 +720,7 @@
       const first = !scReady;
       scReady = true;
       if (first) deliveredTheme = "";
-      pushTheme(); schedulePlace(); reportLive(active && !!native);
+      pushTheme(); schedulePlace(); reportLive(active && !!native && native.isConnected && overlayVisible());
       // 読み込み直後に ChatGPT が自分の入力欄にフォーカスしたとき、準備の前は保護入力欄に移せない。準備ができたら、
       // フォーカスが ChatGPT の入力欄にあれば、iframe の中から文の欄にフォーカスしてもらう (D-SC-38)。iframe に既に
       // あるときは頼まない (つなぎ直すたびに頼むと、打っている最中に文の欄のフォーカスを呼び直すことになる、D-SC-41)
@@ -741,14 +840,33 @@
   // 保護入力欄にフォーカスを移す (D-SC-38)。iframe の要素の focus() を同じ処理の中で呼ぶ (連絡路の状態に頼らず、
   // ChatGPT の入力欄に文字が入る隙を作らない)。続けて、文の欄へのフォーカスを連絡路で頼む (iframe の中で最後に
   // フォーカスがあった所が文の欄でないときのため)。連絡が切れたあとは、知らせのボタンへ (D-SC-21)
+  //
+  // フォーカスがページ側で <body> などから飛んでいるとき (新しい会話を送って ChatGPT が入力欄を作り直した直後など) は、
+  // 同じ処理の中で ChatGPT の入力欄を一度経てから iframe へ渡す (RED-A)。iframe に直行すると、Chrome の中で
+  // ページ側の IME の文脈 (フォーカスされた編集要素の言語) が決まらず、Windows の日本語入力で変換が効かなくなる。
+  // 既にページ側の入力欄か iframe にフォーカスがあるときは、余計な移し替えをしない (フォーカスを動かすと IME が切れる)
   function focusComposer() {
     dropNativeSelection();
     if (orphaned) { if (staleButton) try { staleButton.focus(); } catch (_) {} return; }
+    // 付け直しの blur→focus でも focusin が出て、この関数へ戻ってくる。同じ処理を回さない (RED-A)
+    if (focusing) return;
+    focusing = true;
+    try { moveFocusToComposer(); } finally { focusing = false; }
+    if (boundary) boundary.post("focus", {});
+  }
+  function moveFocusToComposer() {
     // ページの側から iframe にフォーカスを渡すのは、保護入力欄の準備ができてから。読み込み中の iframe (別のプロセス) に
     // 渡すと、Chrome の中でキー入力の行き先がずれ、打った文字がどこにも入らないことがある (負荷をかけた繰り返しで確認)。
     // 準備の前は、準備ができたときに iframe の中から文の欄にフォーカスしてもらう (ready の受け口)
-    if (iframe && scReady) { try { iframe.focus(); } catch (_) {} }
-    if (boundary) boundary.post("focus", {});
+    if (iframe && scReady) {
+      const a = document.activeElement;
+      const inNative = !!native && (a === native || native.contains(a));
+      if (native && !inNative && a !== iframe) { try { native.focus({ preventScroll: true }); } catch (_) {} }
+      // ChatGPT の入力欄に既にフォーカスがある (focusin を受けてここへ来た) ときも、一度外して付け直す。付け直しで
+      // focus event が出て、Chrome がページ側の編集要素の IME の文脈を作ってから iframe に渡せる (RED-A)
+      else if (inNative) { try { native.blur(); native.focus({ preventScroll: true }); } catch (_) {} }
+      try { iframe.focus(); } catch (_) {}
+    }
   }
   // ページの選択範囲が ChatGPT の入力欄の中に残っていたら消す (D-SC-39)。残っていると、ページがフォーカスを取り戻すとき
   // (保護入力欄をクリックした瞬間など) に、Chrome が選択範囲のある ChatGPT の入力欄にフォーカスを戻し、打った文字が
@@ -814,12 +932,13 @@
     if (!orphaned && !contextAlive()) goStale();
     const el = findNative();
     if (el && el !== native) adopt(el);
+    else if (el && active && !orphaned && !overlayAttached()) { reportLive(false); ensureHost(); } // overlay だけを壊されたときも作り直す (SEC-06)
     else if (el && !active) { active = true; host && (host.style.display = "block"); }
     else if (!el) { restoreNativeHeight(); native = null; if (host) host.style.display = "none"; reportLive(false); } // 入力欄が消えたら素通ししない
     if (active) schedulePlace();
-    // 入力欄があり iframe も ready なら live を再確認 (SPA の作り直しからの復帰)。
+    // 入力欄があり、実際に表示されている iframe も ready なら live を再確認 (SPA の作り直しからの復帰)。
     // 連絡が切れたあとは知らせない (content.js も拡張機能の機能を使えず、設定を配り直せない)
-    if (!orphaned) reportLive(active && scReady && !!native);
+    if (!orphaned) reportLive(active && scReady && !!native && native.isConnected && overlayVisible());
   }
 
   let enabled = true; // secureComposerEnabled

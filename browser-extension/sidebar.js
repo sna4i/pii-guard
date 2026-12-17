@@ -260,8 +260,8 @@
     /* The .body is a flex column so the preview can be pinned at the
        bottom and only the category list scrolls.  Vertical layout:
          [bulk-bar]    flex 0 0 auto  (fixed)
-         [categories]  flex 1 1 auto  (scrolls)
-         [preview]     flex 0 0 auto  (pinned, capped height)
+         [categories]  flex 1 0 160px (scrolls, never below 160px)
+         [preview]     flex 0 1 auto  (pinned, capped height, shrinks first)
        The outer footer (confirm / cancel) still sits below .body. */
     .body {
       flex: 1 1 auto;
@@ -270,7 +270,11 @@
       flex-direction: column;
       padding: 12px 16px 0 16px;
       background: var(--bg);
-      overflow: hidden;
+      /* 低い画面で各段の最低の高さが入りきらないときだけスクロールする (D-UI-01)。
+         確定・キャンセルの段は外にあるので、いつも見えている。 */
+      overflow: hidden auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(107, 114, 128, 0.28) transparent;
       position: relative;   /* containing block for .llm-overlay */
     }
 
@@ -392,19 +396,39 @@
     /* 機密の可能性がある文の警告。マスク候補ではないので、カテゴリ一覧と
        混ざらないよう独立したブロックとして上に置く。左の太い罫で
        「これは操作するものではなく読むもの」と示す。 */
+    /* 記述が何件あっても、下の一覧を押しつぶさない高さに収める (D-UI-01)。
+       見出しと説明は残し、記述だけを枠の中でスクロールさせる。 */
     .confidential-warning {
       flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      max-height: max(16vh, 116px);
+      box-sizing: border-box;
       margin: 0 0 10px;
       padding: 10px 12px;
       border-left: 3px solid var(--sev-high);
       border-radius: 4px;
       background: var(--sev-high-bg, rgba(217, 119, 6, 0.08));
     }
+    .confidential-warning-title,
+    .confidential-warning-lead { flex: 0 0 auto; }
+    .confidential-list {
+      flex: 0 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(127, 127, 127, 0.5) transparent;
+    }
     .confidential-warning-title {
       font-size: 12px;
       font-weight: 600;
       color: var(--sev-high);
       margin-bottom: 4px;
+    }
+    .confidential-more {
+      float: right;
+      font-size: 11px;
+      font-weight: 600;
     }
     .confidential-warning-lead {
       margin: 0 0 8px;
@@ -437,7 +461,7 @@
     }
 
     .categories {
-      flex: 1 1 auto;
+      flex: 1 0 160px;   /* 分類が 3 つ前後見える高さは必ず残す (D-UI-01) */
       min-height: 0;
       overflow-y: auto;
       padding-right: 4px;
@@ -973,7 +997,11 @@
 
     /* --- Preview section (code-block aesthetic) ---------------------- */
     .preview-section {
-      flex: 0 0 auto;
+      flex: 0 1 auto;    /* 高さが足りないときは、一覧より先にここが縮む (D-UI-01) */
+      min-height: 108px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
       margin-top: 8px;
       padding: 12px 0 12px 0;
       border-top: 1px solid var(--border);
@@ -986,6 +1014,8 @@
        h3 (プレビューと書かれた見出し) だけ残して何が折りたたまれているか
        はユーザーに見えるようにする (cursor: pointer で開閉可能)。 */
     .preview-section.preview-collapsed {
+      flex-shrink: 0;
+      min-height: 0;
       max-height: 28px;
       padding-top: 6px;
       padding-bottom: 6px;
@@ -1034,8 +1064,10 @@
       line-height: 1.6;
       white-space: pre-wrap;
       word-break: break-word;
+      flex: 0 1 auto;
       max-height: 22vh;
       min-height: 60px;
+      box-sizing: border-box;
       overflow-y: auto;
       color: var(--text);
       scrollbar-width: thin;
@@ -1502,6 +1534,16 @@
       globalLayoutStyle.setAttribute("data-mask-mcp-layout", "");
       document.head.appendChild(globalLayoutStyle);
       const shadow = host.attachShadow({ mode: "open" });
+      // Shadow DOM は見た目の隔離であって操作権限の隔離ではない。
+      // ページの合成イベントで全解除→確定されないよう、実際の利用者の操作だけを通す (SEC-03)。
+      const trustedOnly = (event) => {
+        if (event.isTrusted) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      for (const type of ["click", "change", "input", "pointerdown", "pointerup", "pointercancel", "keydown", "keyup"]) {
+        shadow.addEventListener(type, trustedOnly, true);
+      }
 
       const style = document.createElement("style");
       style.textContent = STYLE;
@@ -2403,6 +2445,13 @@
           isDraft ? "以下はマスクされません。確認してください。" : "以下はマスクされません。送信してよいか確認してください。";
         warn.appendChild(lead);
 
+        // 記述と注記だけがスクロールする。キーボードでも送れるようにフォーカスを受ける。
+        const list = document.createElement("div");
+        list.className = "confidential-list";
+        list.tabIndex = 0;
+        list.setAttribute("role", "region");
+        list.setAttribute("aria-label", "機密の可能性がある記述");
+
         for (const hit of confidentialHits) {
           const item = document.createElement("div");
           item.className = "confidential-item";
@@ -2424,14 +2473,28 @@
           why.textContent = reasons.join(" / ");
           if (reasons.length > 0) item.appendChild(why);
 
-          warn.appendChild(item);
+          list.appendChild(item);
         }
 
         const note = document.createElement("p");
         note.className = "confidential-warning-note";
         note.textContent =
           "明示的な機密表示と定型的な言い回しのみ検出します。言い換えられた機密は検出できません。";
-        warn.appendChild(note);
+        list.appendChild(note);
+        warn.appendChild(list);
+
+        // 枠の中に隠れた記述があるあいだだけ、見出しの右に目印を出す。
+        // スクロールバーを隠す環境でも、読み残しに気づけるようにする。
+        const more = document.createElement("span");
+        more.className = "confidential-more";
+        more.textContent = "↓ 続きあり";
+        more.hidden = true;
+        h.appendChild(more);
+        const syncMore = () => {
+          more.hidden = list.scrollHeight - list.clientHeight - list.scrollTop <= 4;
+        };
+        list.addEventListener("scroll", syncMore, { passive: true });
+        new ResizeObserver(syncMore).observe(list);
 
         body.appendChild(warn);
       }
@@ -3108,10 +3171,10 @@
   // showReplaceOverlay / hideReplaceOverlay functions were dead
   // after commit b3a0ab9 and were removed for clarity.
 
-  NS.sidebar = {
+  NS.sidebar = Object.freeze({
     show,
     applyMasks,
     showLoading,
     hideLoading,
-  };
+  });
 })();

@@ -162,8 +162,13 @@ try {
   }, TEXT);
   await page.waitForTimeout(4000);
   const host = await page.evaluateHandle(() => [...document.querySelectorAll("*")].find((e) => e.shadowRoot));
-  await host.evaluate((h) =>
-    [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent))?.click());
+  const confirmTarget = await host.evaluate((h) => {
+    const b = [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent));
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (confirmTarget) await page.mouse.click(confirmTarget.x, confirmTarget.y);
   await page.waitForTimeout(3000);
   const sent = received.length ? JSON.parse(received[0]).messages[0].content.parts[0] : "";
   console.log(`    送信された本文: ${sent}`);

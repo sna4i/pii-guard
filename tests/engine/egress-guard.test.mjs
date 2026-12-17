@@ -154,6 +154,22 @@ test("T-EG-03e 置き換えられない形 (Base64) に値があれば止める"
   assert.equal(r.action, "block");
 });
 
+test("SEC-12 短い値の Base64 を止め、部分列だけでは誤検出しない", () => {
+  const s = sensitiveOf(["1234", "PIN"]);
+  const ctx = { sensitive: s, drafts: [], firstParty: EG.firstPartyFor("claude.ai") };
+  const r = EG.decide({ url: "https://claude.ai/api/x", host: "claude.ai", text: '{"blob":"MTIzNA=="}' }, ctx);
+  assert.equal(r.action, "block");
+  assert.equal(s.findIn("MTIz").length, 0);
+  assert.equal(s.findIn("MTIzNA").length > 0, true);
+});
+
+test("SEC-12 haystack 側のゼロ幅文字を挟んだ値を止める", () => {
+  const s = sensitiveOf(["山田太郎", "PERSON"]);
+  const ctx = { sensitive: s, drafts: [], firstParty: EG.firstPartyFor("claude.ai") };
+  const r = EG.decide({ url: "https://claude.ai/api/x", host: "claude.ai", text: '{"name":"山​田太郎"}' }, ctx);
+  assert.equal(r.action, "block");
+});
+
 test("T-EG-03f URL に値があれば止める", () => {
   const r = EG.decide({ url: `https://claude.ai/api/search?q=${encodeURIComponent(PHONE)}`, host: "claude.ai", text: "" }, ctxFor("claude.ai"));
   assert.equal(r.action, "block");

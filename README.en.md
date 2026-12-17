@@ -4,6 +4,8 @@
 
 PII Guard is a Chrome extension that finds personal data and business figures you would not want to share in a message to a generative AI chat, and replaces them with placeholders before the message is sent.
 
+> PII Guard does not find every piece of personal data. Check the message yourself before you send it.
+
 By default, everything is checked inside your browser. Nothing you type is sent to the developer or to any other third party.
 
 The detection rules are tuned for Japanese text first. English names, email addresses, card numbers, API keys and similar formats are detected too.

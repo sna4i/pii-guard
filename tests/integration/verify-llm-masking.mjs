@@ -110,8 +110,13 @@ async function runMode(model) {
       llm: !!r.querySelector(".row-llm-badge"),
       masked: r.getAttribute("aria-checked") === "true",
     })));
-    await host.evaluate((h) =>
-      [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent))?.click());
+    const confirmTarget = await host.evaluate((h) => {
+      const b = [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent));
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (confirmTarget) await page.mouse.click(confirmTarget.x, confirmTarget.y);
     await page.waitForTimeout(3000);
     out.sent = received.length ? JSON.parse(received[0]).messages[0].content.parts[0] : "";
     if (!received.length) out.error = "サーバに何も届かなかった";
@@ -173,7 +178,9 @@ for (const r of runs) {
   const llm = r.model ? (r.llm || "").replace(/^\[pii-guard\] /, "") : "—";
   console.log(`| ${name(r)} | ${llm} | ${r.ms ? (r.ms / 1000).toFixed(1) + " 秒" : "—"} | ${fmt}/${FIX.format.length} | ${ctxN}/${FIX.context.length} | ${keep}/${FIX.keep.length} | ${broken} |`);
   if (r.error) console.log(`  ★ ${name(r)}: ${r.error}`);
-  if (r.model && (r.error || fmt < FIX.format.length || broken > 0 || !/llm detect merge:/.test(r.llm || ""))) failed = true;
+  // LLM の結果が統合されたか。1.7.1 で読む先を動作ログ (llm.detect の status "found") に替えたとき、ここだけ
+  // コンソールの "llm detect merge:" を探したまま残り、どの版でも FAILED になっていた (2026-12-15 に見つけた)
+  if (r.model && (r.error || fmt < FIX.format.length || broken > 0 || !/^found \(追加 [1-9]/.test(r.llm || ""))) failed = true;
 }
 
 console.log(`\n| 種類 | 語 | ${runs.map(name).join(" | ")} |`);

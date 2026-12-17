@@ -294,6 +294,24 @@
   // ログインなしの画面は入力欄の段が列の幅を決め打ちした CSS Grid で、場所取りを入れる
   // 隙間が無いので浮かせる
   const DOCKS = [
+    // Gemini・Manus も、入力欄の下の操作列の内側に置く。
+    { host: /(^|\.)gemini\.google\.com$/, slots: [
+      { sel: '#gm-send, button[aria-label*="送信"], button[aria-label*="Send"]', where: "before" },
+      { sel: '#gm-mode, #gm-mic, button[aria-label*="マイク"]', where: "after" },
+      { sel: '#gm-plus, button[aria-label*="アップロード"], button[aria-label*="Attach"]', where: "after" },
+    ] },
+    { host: /(^|\.)manus\.im$/, slots: [
+      { sel: '#mn-send, button[aria-label*="送信"], button[aria-label*="Send"]', where: "before" },
+      { sel: '#mn-mic, button[aria-label*="音声入力"]', where: "after" },
+      { sel: '#mn-plus, button[aria-label*="ファイルを追加"], button[aria-label*="Attach"]', where: "after" },
+    ] },
+    // Claude も ChatGPT と同じく、入力欄の下の操作列の内側に置く。
+    // 送信ボタンの直前を優先し、操作列が無い画面だけ従来の浮かせる配置にする。
+    { host: /(^|\.)claude\.(ai|com)$/, slots: [
+      { sel: '#cl-send, button[aria-label*="送信"], button[aria-label*="Send"]', where: "before" },
+      { sel: '#cl-model, [data-testid="model-selector"]', where: "after" },
+      { sel: '#cl-plus, button[aria-label*="ファイルを追加"], button[aria-label*="Attach"]', where: "after" },
+    ] },
     { host: /(^|\.)(chatgpt\.com|openai\.com)$/, slots: [
       { sel: 'button:has(svg use[href*="microphone"])', where: "before" },   // 音声入力の左
       { sel: '[data-composer-navigation-target="reasoning"]', where: "after" }, // モデル選択の右 (= 音声入力の左)
@@ -361,7 +379,7 @@
   // ---- 状態と UI ------------------------------------------------------------
   const SC_NOTICE_MS = 6000;
   const state = {
-    el: null, enabled: true, interactive: true, allowlist: [], forceList: [], tint: null,
+    el: null, enabled: true, interactive: true, allowlist: [], forceList: [],
     summary: { count: 0, items: [] }, reviewing: false, scanSeq: 0,
     scMaskNotice: { count: 0, at: 0 }, // F-SC-10: 確認 OFF のとき SC がマスクした件数 (一定時間だけ黄色)
     // F-SC-08: 添付の警告。マスクしていない添付と止めた添付は、送るか、会話が替わるか、「確認した」まで
@@ -813,6 +831,12 @@
     if (!state.dock || !state.dock.spacer.isConnected || !state.dock.anchor.isConnected) return false;
     const ar = state.dock.anchor.getBoundingClientRect();
     const sr = state.dock.spacer.getBoundingClientRect();
+    // Manus の送信ボタンは margin-left:auto で右へ寄る。DOM 上は直前に置けていても、
+    // 横の距離だけで「離れた」と誤判定しない (T-OS-01)。
+    const sibling = state.dock.where === "before"
+      ? state.dock.spacer.nextElementSibling === state.dock.anchor
+      : state.dock.spacer.previousElementSibling === state.dock.anchor;
+    if (sibling && Math.abs((ar.top + ar.bottom) / 2 - (sr.top + sr.bottom) / 2) <= 12) return true;
     const gap = state.dock.where === "before" ? ar.left - sr.right : sr.left - ar.right;
     return gap >= -2 && gap <= 24 && Math.abs((ar.top + ar.bottom) / 2 - (sr.top + sr.bottom) / 2) <= 12;
   }
@@ -862,7 +886,13 @@
       // 入力欄の箱の右の外側に置き、縦は箱の中央にそろえる (D-30)。箱の上には注意書きなど
       // ページの文字があることが多い。右に余白が無いときだけ箱の右上の上 (無ければ内側) に置く
       const r = composerBox(state.el);
-      if (window.innerWidth - r.right - 8 >= w + 4) {
+      // 対象サイトの新規会話では操作ボタンがまだ無いことがある。
+      // ドッキング先が無くても、枠の外へは出さず右内側に置く (T-CLAUDE-01)。
+      if (/(^|\.)(claude\.(ai|com)|gemini\.google\.com|manus\.im)$/.test(location.hostname)) {
+        left = Math.max(r.left + 4, r.right - w - 8);
+        top = r.top + (r.height - h) / 2;
+        below = r.top < 240;
+      } else if (window.innerWidth - r.right - 8 >= w + 4) {
         left = r.right + 8;
         top = r.top + (r.height - h) / 2;
         below = r.top < 240;
@@ -889,14 +919,12 @@
     state.enabled = !!value;
     if (state.enabled) state.summary = { count: 0, items: [] };
     render();
-    applyTint(false);
     dlog("settings.enabled", { value: value ? "on" : "off", via: "icon" });
     chrome.storage.local.set({ enabled: !!value }).catch((e) => dlog("error", errorFields(e, "storage")));
     if (!state.enabled) scheduleScan(0);
   }
   function applyStored(stored) {
     const prevEnabled = state.enabled;
-    let tintChanged = false;
     let scChanged = false;
     if ("secureComposerEnabled" in stored) {
       const next = SC_HOST && stored.secureComposerEnabled !== false;
@@ -905,10 +933,6 @@
     }
     if ("interactive" in stored) state.interactive = stored.interactive !== false;
     if ("enabled" in stored) state.enabled = stored.enabled !== false;
-    if ("chatTint" in stored) {
-      const next = T.normalizeTint(stored.chatTint);
-      if (next !== state.tint) { state.tint = next; tintChanged = true; }
-    }
     if (Array.isArray(stored.maskAllowlist)) state.allowlist = stored.maskAllowlist.filter((v) => typeof v === "string");
     if (Array.isArray(stored.maskForceList)) {
       state.forceList = stored.maskForceList
@@ -918,10 +942,9 @@
     }
     if (state.enabled) state.summary = { count: 0, items: [] };
     render();
-    applyTint(tintChanged);
     if (!state.enabled && (prevEnabled !== state.enabled || scChanged || "maskAllowlist" in stored || "maskForceList" in stored)) scheduleScan(0);
   }
-  chrome.storage.local.get(["enabled", "interactive", "maskAllowlist", "maskForceList", "chatTint", "secureComposerEnabled", E2E_FLAG]).then((s) => {
+  chrome.storage.local.get(["enabled", "interactive", "maskAllowlist", "maskForceList", "secureComposerEnabled", E2E_FLAG]).then((s) => {
     exposeForTests = s[E2E_FLAG] === true;
     // 既定: SC ホストでは secureComposerEnabled 未設定を true 扱い (SC は既定で有効)。
     scActive = SC_HOST && s.secureComposerEnabled !== false;
@@ -931,7 +954,7 @@
     if (area !== "local") return;
     if (E2E_FLAG in changes) { exposeForTests = changes[E2E_FLAG].newValue === true; exportLayout(); exportPersistLayout(); }
     const stored = {};
-    for (const k of ["enabled", "interactive", "maskAllowlist", "maskForceList", "chatTint", "secureComposerEnabled"]) if (k in changes) stored[k] = changes[k].newValue;
+    for (const k of ["enabled", "interactive", "maskAllowlist", "maskForceList", "secureComposerEnabled"]) if (k in changes) stored[k] = changes[k].newValue;
     if (Object.keys(stored).length) applyStored(stored);
   });
 
@@ -1084,104 +1107,13 @@
     }
   }
 
-  // ---- オンのときのチャットの背景色 (D-23〜D-25) ----------------------------------
-  // チャットの部分の背景を塗っている要素を探し、印を付けて、追加したスタイルで背景色を
-  // 上書きする。基本の背景色と違う色の要素 (入力欄の箱、吹き出し、サイドバー) は変えない
-  const TINT_ATTR = "data-pii-guard-tint";
-  let tintStyle = null;
-  let tintOriginal = new WeakMap(); // 印を付けた要素 → 印を付ける前の背景色
-  let tintBase = null;
+  // ---- テーマ (D-25) ------------------------------------------------------------
+  // 明暗とアイコンの縁取りの色は、入力欄のまわりの背景から決める (applyTheme)。
+  // 色を選ぶ機能 (1.6.0 のチャットの背景色) は 1.7.2 で消えた
   let themeTimer = null;
-  const tintActive = () => state.enabled && !!state.tint && !!T;
-  const isOurs = (el) => !!(el && el.closest && el.closest("[data-pii-guard]"));
-  function opaqueBg(el) {
-    if (!el || el.nodeType !== 1) return null;
-    const c = toRgb(getComputedStyle(el).backgroundColor);
-    return c && c.a >= 0.99 ? c : null;
-  }
-  function originalBg(el) {
-    if (el && el.hasAttribute && el.hasAttribute(TINT_ATTR) && tintOriginal.has(el)) return tintOriginal.get(el);
-    return opaqueBg(el);
-  }
-  function bigEnough(el) {
-    const r = el.getBoundingClientRect();
-    return r.width >= window.innerWidth * 0.4 && r.height >= window.innerHeight * 0.4;
-  }
-  // 入力欄の上と、画面の上のほう、画面の中央
-  function tintPoints() {
-    const pts = [];
-    const r = state.el && state.el.isConnected ? state.el.getBoundingClientRect() : null;
-    const cx = r ? (r.left + r.right) / 2 : window.innerWidth / 2;
-    if (r) pts.push([cx, Math.max(8, r.top - 120)]);
-    pts.push([cx, window.innerHeight * 0.25]);
-    pts.push([window.innerWidth / 2, window.innerHeight * 0.5]);
-    return pts.filter(([x, y]) => x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight);
-  }
-  function clearTint() {
-    for (const el of document.querySelectorAll(`[${TINT_ATTR}]`)) el.removeAttribute(TINT_ATTR);
-    tintOriginal = new WeakMap();
-    tintBase = null;
-    if (tintStyle) { tintStyle.remove(); tintStyle = null; }
-  }
-  // 基本の背景色: body、無ければ html。どちらも透明なら、チャットの部分を塗っている大きな要素
-  function findBase() {
-    const fromRoot = originalBg(document.body) || originalBg(document.documentElement);
-    if (fromRoot) return fromRoot;
-    for (const [x, y] of tintPoints()) {
-      for (const el of document.elementsFromPoint(x, y)) {
-        if (isOurs(el)) continue;
-        const c = originalBg(el);
-        if (c && bigEnough(el)) return c;
-      }
-    }
-    return null;
-  }
-  // reset: 印を付け直す (色の設定やテーマが変わったとき)
-  function applyTint(reset) {
-    if (!tintActive()) { if (tintStyle || tintBase) clearTint(); return; }
-    if (reset) clearTint();
-    const base = findBase();
-    const value = base && T.tintedBackground(state.tint, base);
-    if (!value) return;
-    const targets = [];
-    for (const el of [document.documentElement, document.body]) {
-      if (el && T.sameColor(originalBg(el), base)) targets.push(el);
-    }
-    for (const [x, y] of tintPoints()) {
-      for (const el of document.elementsFromPoint(x, y)) {
-        if (targets.includes(el) || isOurs(el)) continue;
-        if (T.sameColor(originalBg(el), base) && bigEnough(el)) targets.push(el);
-      }
-    }
-    for (const el of targets) {
-      if (!el.hasAttribute(TINT_ATTR)) { tintOriginal.set(el, originalBg(el)); el.setAttribute(TINT_ATTR, ""); }
-    }
-    tintBase = base;
-    if (!tintStyle || !tintStyle.isConnected) {
-      tintStyle = document.createElement("style");
-      tintStyle.setAttribute("data-pii-guard", "tint-style");
-      (document.head || document.documentElement).appendChild(tintStyle);
-    }
-    // value は tint.js が数値から組み立てた "rgb(r, g, b)" だけで、外部の文字列は入らない
-    const css = `[${TINT_ATTR}]{background-color:${value} !important;transition:background-color .25s ease}`;
-    if (tintStyle.textContent !== css) tintStyle.textContent = css;
-  }
-  // 画面の遷移で塗る要素が入れ替わっていないか (1 秒ごと)
-  function checkTint() {
-    if (!tintActive()) { if (tintStyle || tintBase) clearTint(); return; }
-    if (!tintBase || !tintStyle || !tintStyle.isConnected) { applyTint(true); return; }
-    const pts = tintPoints();
-    if (!pts.length) return;
-    for (const el of document.elementsFromPoint(pts[0][0], pts[0][1])) {
-      if (isOurs(el) || el.hasAttribute(TINT_ATTR)) continue;
-      const c = opaqueBg(el);
-      if (c && T.sameColor(c, tintBase) && bigEnough(el)) { applyTint(false); return; }
-    }
-  }
-  // テーマの切り替え: 元の色が変わるので、印を付け直す
   function scheduleThemeRefresh() {
     clearTimeout(themeTimer);
-    themeTimer = setTimeout(() => { applyTheme(); applyTint(true); place(false); }, 150);
+    themeTimer = setTimeout(() => { applyTheme(); place(false); }, 150);
   }
 
   // ---- 保存の確認 (除外リスト・常に伏せる語) -------------------------------------------
@@ -1352,7 +1284,6 @@
       place(true);
     }
     checkLayers();
-    checkTint();
   }
   let mutationTimer = null;
   const observer = new MutationObserver(() => {
@@ -1371,13 +1302,12 @@
       const observed = new WeakSet();
       setInterval(() => { if (state.el && !observed.has(state.el)) { observed.add(state.el); ro.observe(state.el); } }, TICK_MS);
     }
-    // テーマの切り替え (D-25)。自分の印 (data-pii-guard-tint) の変化は拾わない
+    // テーマの切り替え (D-25)
     const themeAttrs = ["class", "style", "data-theme", "data-color-scheme", "data-mode"];
     const themeObserver = new MutationObserver(scheduleThemeRefresh);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: themeAttrs });
     if (document.body) themeObserver.observe(document.body, { attributes: true, attributeFilter: themeAttrs });
     try { window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleThemeRefresh); } catch (_) { /* 古いブラウザ */ }
-    applyTint(false);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
   else start();

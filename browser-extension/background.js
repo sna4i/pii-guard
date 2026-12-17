@@ -63,7 +63,7 @@ function hostOf(url) {
 }
 // 設定の変更 (値は残さず、何を変えたかだけ)。オン/オフは、変えた画面 (アイコン、メニュー、設定画面) が残す
 const SETTING_KINDS = {
-  maskAllowlist: "allowlist", maskForceList: "forcelist", chatTint: "tint", uiMode: "mode", interactive: "mode",
+  maskAllowlist: "allowlist", maskForceList: "forcelist", uiMode: "mode", interactive: "mode",
   localLlmEnabled: "llm", localLlmUrl: "llm", localLlmModel: "llm", localLlmMode: "llm", localLlmTimeoutMs: "llm",
   mlEnabled: "engine", secureComposerEnabled: "secure-composer",
 };
@@ -161,9 +161,20 @@ chrome.runtime.onConnect.addListener((port) => {
   if (!pair) { pair = {}; scPairs.set(tabId, pair); }
   // 同じ役割の古いポートがあれば捨てる (タブ内の作り直し)。古いほうには「置き換えた」と知らせてから切る。
   // 知らされた側はつなぎ直さない (privacy-boundary.js の D-SC-35。同じ役割の 2 つが互いを追い出し合わない)
-  if (pair[slot]) {
-    try { pair[slot].postMessage({ __sc: "retired" }); } catch (_) {}
-    try { pair[slot].disconnect(); } catch (_) {}
+  // ただし拡張 iframe の複製は別 frameId の新規接続なので、正規ペアを奪わせず複製側を退ける。
+  // 通常の再読み込み・再接続は同じ frameId で来るため、従来どおり新しいポートへ引き継ぐ。
+  const previous = pair[slot];
+  const duplicateIframe = slot === "iframe" && previous &&
+    typeof sender.frameId === "number" && typeof previous.sender?.frameId === "number" &&
+    previous.sender.frameId !== sender.frameId;
+  if (duplicateIframe) {
+    try { port.postMessage({ __sc: "retired" }); } catch (_) {}
+    try { port.disconnect(); } catch (_) {}
+    return;
+  }
+  if (previous) {
+    try { previous.postMessage({ __sc: "retired" }); } catch (_) {}
+    try { previous.disconnect(); } catch (_) {}
   }
   pair[slot] = port;
 
@@ -378,6 +389,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           method: method || "GET",
           headers: body ? { "Content-Type": "application/json" } : undefined,
           body: body || undefined,
+          redirect: "error",
           signal: controller.signal,
         });
         const status = resp.status;

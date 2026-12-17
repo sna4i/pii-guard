@@ -6,7 +6,7 @@
 // local gateway before leaving the browser.
 //
 // This script has no access to ``chrome.*`` APIs. It talks to the
-// isolated content script via ``window.postMessage``:
+// isolated content script via a dedicated ``MessageChannel``:
 //
 //   injected → content: { source: "mask-mcp-inpage", id, type, ... }
 //   content → injected: { source: "mask-mcp-content", id, type, ... }
@@ -76,6 +76,14 @@
 
   const TAG_IN = "mask-mcp-inpage";   // outgoing to content script
   const TAG_OUT = "mask-mcp-content"; // incoming from content script
+  const CHANNEL_TOKEN = (() => { try { return new URL(document.currentScript.src).searchParams.get("channel") || ""; } catch (_) { return ""; } })();
+  let privatePort = null;
+  const privateOutbox = [];
+  function privateSend(message) {
+    const payload = { ...message, token: CHANNEL_TOKEN };
+    if (!privatePort) { privateOutbox.push(payload); return; }
+    try { privatePort.postMessage(payload); } catch (_) {}
+  }
 
   let sequence = 0;
   const pending = new Map();
@@ -90,19 +98,36 @@
   //     who flip to "modal" in the popup get the legacy review-modal
   //     experience.
   const NS = (window.__localMaskMCP = window.__localMaskMCP || {});
-  NS.settings = NS.settings || { interactive: true, uiMode: "sidebar" };
+  let currentSettings = Object.freeze({ interactive: true, uiMode: "sidebar", ...(NS.settings || {}) });
+  Object.defineProperty(NS, "settings", {
+    configurable: false, enumerable: true,
+    get: () => currentSettings,
+    set: () => {}, // ページからの代入は無視する。更新はこのファイルの中だけ
+  });
+  // ページが確認 API やエンジンの公開関数を差し替えられないようにする。
+  // これらは injected.js より先に読み込まれる (document_start)。
+  try { if (NS.sidebar) Object.freeze(NS.sidebar); } catch (_) {}
+  try { if (NS.reviewModal) Object.freeze(NS.reviewModal); } catch (_) {}
+  try { if (NS.engine) Object.freeze(NS.engine); } catch (_) {}
+  try { if (NS.engine && NS.engine.aggregate) Object.freeze(NS.engine.aggregate); } catch (_) {}
+  try { if (NS.egress) Object.freeze(NS.egress); } catch (_) {}
+  try {
+    if (NS.egress && NS.egress.adapters) {
+      Object.freeze(NS.egress.adapters);
+      for (const adapter of Object.values(NS.egress.adapters)) Object.freeze(adapter);
+    }
+  } catch (_) {}
 
-  window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
-    const data = event.data;
+  function handleIncoming(data) {
     if (!data || data.source !== TAG_OUT) return;
+    if (data.type !== "review-draft" && data.token !== CHANNEL_TOKEN) return;
     // Settings broadcasts are a special "no id" message carrying the
     // latest ``interactive`` flag from chrome.storage.local.
     if (data.type === "settings" && data.settings) {
-      NS.settings = {
-        ...NS.settings,
+      currentSettings = Object.freeze({
+        ...currentSettings,
         ...data.settings,
-      };
+      });
       try {
         window.dispatchEvent(
           new CustomEvent("mask-mcp:settings-updated", {
@@ -113,7 +138,7 @@
       return;
     }
     if (data.type === "egress-restore") {
-      try { if (typeof NS.__egressRestore === "function") NS.__egressRestore(data); } catch (_) {}
+      try { handleEgressRestore(data); } catch (_) {}
       return;
     }
     if (typeof data.id !== "string") return;
@@ -123,7 +148,7 @@
     if (!entry) return;
     pending.delete(data.id);
     entry.resolve(data);
-  });
+  }
 
   // 入力中の文章を対象にサイドバーを開き、承認結果を content script に返す (1.6.0)。
   // 入力欄への書き戻しは content script が行う
@@ -132,7 +157,7 @@
     const reply = (payload) => window.postMessage({ source: TAG_IN, id, type: "review-draft-result", ...payload }, "*");
     try {
       if (typeof text !== "string" || !text.trim()) return reply({ accepted: false });
-      const r = await NS.reviewDraft(text);
+      const r = await reviewDraft(text);
       if (!r || !r.aggResp) return reply({ accepted: false, error: "detect" });
       const sidebar = NS.sidebar;
       if (!sidebar || typeof sidebar.show !== "function") return reply({ accepted: false, error: "no-sidebar" });
@@ -146,16 +171,31 @@
       reply({ accepted: false, error: String((err && err.message) || err) });
     }
   }
+  // チャネルは content.js が作り、injected.js の load 後に渡す。
+  // ページが送る偽のチャネルや応答は、トークンが無ければ受理しない。
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (data && data.source === TAG_OUT && data.type === "__pii_channel") {
+      if (privatePort || data.token !== CHANNEL_TOKEN || !event.ports || !event.ports[0]) return;
+      privatePort = event.ports[0];
+      privatePort.onmessage = (e) => handleIncoming(e.data);
+      for (const message of privateOutbox.splice(0)) privateSend(message);
+      return;
+    }
+    if (data && data.source === TAG_OUT && data.type === "review-draft") handleIncoming(data);
+  });
+
   // 受け取りの準備ができたので、設定 (除外リスト・常に伏せる語を含む) を
   // 取りに行く (1.5.1)。content.js は起動直後にも設定を送るが、このスクリプトの
   // 読み込みより先に届くと失われ、除外リストも常に伏せる語も効かなかった
-  window.postMessage({ source: TAG_IN, type: "request-settings" }, "*");
+  privateSend({ source: TAG_IN, type: "request-settings" });
 
   function request(type, extra, timeoutMs) {
     const id = `mcp-${++sequence}-${Date.now()}`;
     return new Promise((resolve) => {
       pending.set(id, { resolve });
-      window.postMessage({ source: TAG_IN, id, type, ...extra }, "*");
+      privateSend({ source: TAG_IN, id, type, ...extra });
       // Safety timeout — the content script should always reply;
       // this guards against a broken extension install. For most
       // request types 5s is plenty, but LLM calls against 9B+
@@ -200,7 +240,7 @@
         probe && probe.type === "backend-probe-result" && probe.reachable;
       hybridDecision = reachable ? "gateway" : "standalone";
     }
-    NS.settings = { ...NS.settings, activeBackend: hybridDecision };
+    currentSettings = Object.freeze({ ...currentSettings, activeBackend: hybridDecision });
     return hybridDecision;
   }
 
@@ -252,7 +292,10 @@
     const resp = await request("local-mask", { kind, text, ...(extra || {}) }, 10000);
     return resp && resp.type === "local-mask-result" ? resp.result : null;
   }
-  NS.requestLocal = (kind, payload) => localMask(kind, payload && payload.text, payload);
+  Object.defineProperty(NS, "requestLocal", {
+    configurable: false, writable: false, enumerable: true,
+    value: (kind, payload) => localMask(kind, payload && payload.text, payload),
+  });
   // ISOLATED に頼めなかったとき: リストがあるなら、MAIN world のエンジン (リスト無し) で黙って
   // 続けると「常に伏せる語」を伏せないまま送る。マスク失敗として呼び手に返す (fail-closed)。
   const listsNeeded = () => !!(NS.settings && NS.settings.hasSecretLists);
@@ -284,7 +327,7 @@
       payload: { text, service, source_url: sourceUrl },
     });
     if (!resp || resp.type !== "sanitize-result") return null;
-    return resp.result; // may be null on gateway failure
+    return resp.result && typeof resp.result.sanitized_text === "string" ? resp.result : null;
   }
 
   // Engine オプション共通化 — ユーザー force-mask list と ML フラグを注入。
@@ -320,7 +363,7 @@
       payload: { text, service, source_url: sourceUrl },
     });
     if (!resp || resp.type !== "sanitize-aggregated-result") return null;
-    return resp.result; // may be null on gateway failure
+    return resp.result && Array.isArray(resp.result.aggregated) ? resp.result : null;
   }
 
   // v0.5.0 — Local LLM wrapper. Returns null when LLM is disabled /
@@ -588,7 +631,7 @@
 
   // 下書きの確認 (composer-toggle.js から呼ばれる)。送信時と同じ検出を行い、
   // LLM が有効ならその統合も始める。サイドバーには llmPending を渡す
-  NS.reviewDraft = async function reviewDraft(text) {
+  async function reviewDraft(text) {
     const aggResp = await sanitizeAggregated(text, "draft", location.href);
     if (!aggResp) return null;
     let llmPending = null;
@@ -597,7 +640,8 @@
       if (cfgResp && cfgResp.config) llmPending = mergeLlmDetect(aggResp, text);
     } catch (_) { llmPending = null; }
     return { aggResp, llmPending };
-  };
+  }
+  Object.defineProperty(NS, "reviewDraft", { configurable: false, writable: false, enumerable: true, value: reviewDraft });
 
   async function isEnabled() {
     const resp = await request("is-enabled", {});
@@ -799,6 +843,17 @@
           }
         }
       }
+      if (typeof clone?.["f.req"] === "string") {
+        try {
+          const parsed = JSON.parse(clone["f.req"]);
+          const walk = (v) => {
+            if (typeof v === "string" && v.trim()) return next(v);
+            if (Array.isArray(v)) return v.map(walk);
+            return v;
+          };
+          clone["f.req"] = JSON.stringify(walk(parsed));
+        } catch (_) { /* extractInputs と同じく、JSON でないものは触らない */ }
+      }
       return clone;
     },
   };
@@ -919,14 +974,9 @@
   }
 
   function confirmSendUnmasked(serviceName) {
-    try {
-      return window.confirm(
-        `[PII Guard] Could not mask your input to ${serviceName}.\n\n` +
-          `Send the original text anyway?`
-      );
-    } catch (_) {
-      return false;
-    }
+    // window.confirm はページが true を返すよう差し替えられる。
+    // 検出・置換に失敗したときは、利用者の確認を装って原文を送らず、常に止める (SEC-14)。
+    return false;
   }
 
   // Apply the subset of gateway detections that the user kept
@@ -1244,6 +1294,7 @@
         const initialAgg = Array.isArray(aggResp.aggregated)
           ? aggResp.aggregated
           : [];
+        const hasConfidential = Array.isArray(aggResp.confidential) && aggResp.confidential.length > 0;
         let decision;
         if (llmEnabled) {
           const llmPromise = mergeLlmDetect(aggResp, text);
@@ -1251,7 +1302,7 @@
             llmPending: llmPromise,
             mode: "detect",
           });
-        } else if (initialAgg.length > 0) {
+        } else if (initialAgg.length > 0 || hasConfidential) {
           decision = await sidebar.show(aggResp, text, { mode: "regex" });
         } else {
           // Neither regex nor LLM has anything for us — forward.
@@ -1282,6 +1333,22 @@
       const detections = Array.isArray(result.detections)
         ? result.detections
         : [];
+      const hasConfidential = Array.isArray(result.confidential) && result.confidential.length > 0;
+      if (hasConfidential && !useSidebar && sidebar) {
+        const review = await sanitizeAggregated(text, adapter.name, url);
+        if (!review || (detections.length > 0 && (!Array.isArray(review.aggregated) || review.aggregated.length === 0))) {
+          throw new Error("mask-mcp: user cancelled review");
+        }
+        const decision = await sidebar.show(review, text, { mode: "regex" });
+        if (!decision.accepted) throw new Error("mask-mcp: user cancelled review");
+        const finalText = applyTriples(text, decision.maskedPositions);
+        if (detections.length > 0 && finalText === text) throw new Error("mask-mcp: user cancelled review");
+        masked.push(finalText);
+        continue;
+      }
+      if (hasConfidential && !useSidebar && !sidebar && detections.length === 0) {
+        throw new Error("mask-mcp: user cancelled review");
+      }
 
       if (useModal && detections.length > 0) {
         const decision = await modal.show(detections, text);
@@ -1347,11 +1414,11 @@
   let readyResolve = null;
   guard.ready = new Promise((res) => { readyResolve = res; });
   setTimeout(() => readyResolve && readyResolve(), 1500);
-  NS.__egressRestore = (data) => {
+  function handleEgressRestore(data) {
     for (const v of Array.isArray(data.values) ? data.values : []) if (v && typeof v.v === "string") guard.sensitive && guard.sensitive.add(v.v, v.label);
     for (const d of Array.isArray(data.drafts) ? data.drafts : []) if (typeof d === "string") pushHistory(d, true);
     if (readyResolve) { readyResolve(); readyResolve = null; }
-  };
+  }
   // 新しく覚えたものは、まとめて content script → SW に預ける
   const toRemember = { values: [], drafts: [], timer: 0 };
   function remember(kind, item) {
@@ -1360,7 +1427,7 @@
     toRemember.timer = setTimeout(() => {
       const msg = { source: TAG_IN, type: "egress-remember", values: toRemember.values.splice(0), drafts: toRemember.drafts.splice(0) };
       toRemember.timer = 0;
-      try { window.postMessage(msg, "*"); } catch (_) {}
+      try { privateSend(msg); } catch (_) {}
     }, 800);
   }
   const maskingOn = () => !(NS.settings && NS.settings.enabled === false);
@@ -1424,7 +1491,7 @@
     guard.timers.set(el, setTimeout(() => { detectInto(t); if (t.trim().length >= 16) remember("drafts", t.trim()); }, 200));
   }
   if (EG) {
-    try { window.postMessage({ source: TAG_IN, type: "egress-restore-request" }, "*"); } catch (_) {}
+    try { privateSend({ source: TAG_IN, type: "egress-restore-request" }); } catch (_) {}
     const onEdit = (e) => { const el = editableRoot(e.target); if (el) track(el); };
     document.addEventListener("input", onEdit, true);
     document.addEventListener("compositionend", onEdit, true);
@@ -1458,6 +1525,7 @@
   }
   /** 通信 1 件の判定。body は {text} | {bytes} | {unreadable:true} */
   function guardDecide(url, body) {
+    if (guard.sensitive && typeof guard.sensitive.prune === "function") guard.sensitive.prune();
     let host = "";
     try { host = new URL(url, location.href).hostname; } catch (_) {}
     const drafts = draftsNow();
@@ -1481,6 +1549,7 @@
   // 形を知っている送信: 本文を取り出して processBody (確認画面とマスク) に載せ、本文以外の
   // フィールドに残る検出済みの値も伏せる。本文が無い (入力中の通信など) なら null。
   async function maskKnownSend(adapter, raw, url) {
+    if (guard.sensitive && typeof guard.sensitive.prune === "function") guard.sensitive.prune();
     const model = adapter.decode(raw, draftsNow());
     if (!model || !model.fields.length) return null;
     const result = await processBody(adapter, model, url); // 取消は例外で上へ
@@ -1633,7 +1702,14 @@
           }
         } catch (_) {}
         if (adapter) {
-          const rawBody = init ? init.body : input && input.body;
+          let rawBody = init && init.body != null ? init.body : input && input.body;
+          if (typeof rawBody !== "string" && input instanceof Request) {
+            try {
+              const rb = await readFetchBody(input, init);
+              if (typeof rb.text === "string") rawBody = rb.text;
+              else if (rb.bytes) rawBody = new TextDecoder().decode(rb.bytes);
+            } catch (_) { rawBody = null; }
+          }
           let parsed = null;
           if (typeof rawBody === "string") { try { parsed = JSON.parse(rawBody); } catch (_) { parsed = null; } }
           if (parsed) {
