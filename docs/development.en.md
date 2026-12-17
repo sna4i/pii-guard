@@ -21,9 +21,11 @@ If you only want to use the extension, see the [README](../README.en.md) at the 
 
 A lightweight gateway and Chrome extension that detect and mask PII on the local machine before it is sent to generative AI services. The browser extension (Chrome MV3) intercepts outbound traffic on Claude.ai, ChatGPT, Gemini, and Manus and detects PII. Optionally, a FastAPI gateway (Docker) can be used for multi-stage analyzers based on Presidio, SudachiPy, and preset regular expressions; connecting a local LLM (Ollama, LM Studio, or llama.cpp) adds context-aware detection and an AI-replace mode (v0.5.0+). Detections are surfaced in a sidebar right before the send fires, and only confirmed items are transmitted as a masked payload. Nothing is sent to a third-party server.(This does not guarantee 100% detection. Please use it solely as a supplementary tool.)
 
-The extension is distributed on the Chrome Web Store, and there is a separate development build. See the [CHANGELOG](../browser-extension/CHANGELOG.md) for what changed in each version and [TODO.md](../TODO.md) for the roadmap.
+The extension is distributed on the Chrome Web Store, and there is a separate development build. See the [CHANGELOG](../browser-extension/CHANGELOG.md) for what changed in each version.
 
 Every push is checked for machine-specific paths, personal data and secrets; see [prepush-check.md](./prepush-check.md) (Japanese). After cloning, run `git config core.hooksPath .githooks` once.
+
+Design documents, research notes, plans and release runbooks live in the private repository `sna4i/pii-guard-internal`. The paths that code and test comments cite — `docs/release-1.7.1.md`, `docs/composer-toggle.md`, `docs/diagnostic-log.md`, `docs/security/…`, `TODO.md` — point there, as do the decision ids (`D-…`, `T-…`). `.gitignore` ignores those paths, so keeping them locally never puts them in the public repository.
 
 ## Table of contents
 
@@ -547,6 +549,15 @@ docker exec -it ollama ollama pull qwen3:4b
 
 ### Recommended models (v0.5.0+)
 
+The system prompt for assist mode is the same for every input. It has examples in both Japanese and English, and one example shows that instructions written inside the input are ignored. The model returns only values and labels, without reasons. Tailoring the prompt to the model size or to the regex findings was tried and lowered accuracy, so it is not used.
+
+After changing the prompt, compare it with the current one on a real LLM:
+
+```bash
+node scripts/eval-llm-prompts.mjs --url http://127.0.0.1:11434 --models qwen3:4b,qwen3:1.7b --verbose
+node tests/integration/e2e-llm-detect.mjs browser-extension http://127.0.0.1:11434 qwen3:1.7b
+```
+
 | Model | Size | VRAM | Badge |
 |---|---|---|---|
 | `qwen3:1.7b` | 1.1 GB | ~1.5 GB | light |
@@ -695,6 +706,8 @@ pii-guard/
 │   ├── content.js              isolated-world bridge + LLM_FETCH routing
 │   ├── injected.js             main-world fetch/XHR/WebSocket hooks
 │   ├── sidebar.js              Shadow DOM sidebar UI
+│   ├── composer-toggle.js      In-composer on/off switch and off-state warning
+│   ├── tint.js                 Background tint maths shared by the content script and the settings page
 │   ├── review-modal.js         Shadow DOM review modal UI
 │   ├── background.js           service worker (badge + per-tab count + LLM proxy)
 │   ├── options.html/css/js     options page (allowlist, LLM config, UI mode)
@@ -738,12 +751,11 @@ pii-guard/
 │   ├── mcp-stdio.sh            MCP stdio wrapper (Docker-backed)
 │   └── generate-icons.py       extension icon generator
 ├── tests/                      pytest suite
-├── docs/                       requirements and design docs
+├── docs/                       developer guide, pre-push check, privacy policy, store screenshots
 ├── docker-compose.yml
 ├── Dockerfile
 ├── pyproject.toml
 ├── uv.lock                     dependency lockfile (committed)
 ├── CHANGELOG.md                root CHANGELOG (gateway side)
-├── TODO.md                     roadmap
 └── README.md                   this file
 ```

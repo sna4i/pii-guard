@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { chromium } from "playwright";
+import { browserMode } from "../fixtures/browser-mode.mjs";
 
 const EXT = path.resolve(process.argv[2] || "");
 if (!process.argv[2] || !fs.existsSync(path.join(EXT, "manifest.json"))) {
@@ -71,7 +72,7 @@ try {
   const port = server.address().port;
 
   ctx = await chromium.launchPersistentContext(path.join(tmp, "profile"), {
-    headless: false, ignoreHTTPSErrors: true,
+    ...browserMode(), ignoreHTTPSErrors: true,
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`,
            `--host-resolver-rules=MAP chatgpt.com 127.0.0.1:${port}`,
            "--ignore-certificate-errors", "--no-sandbox"],
@@ -101,8 +102,13 @@ try {
   const host = await page.evaluateHandle(() => [...document.querySelectorAll("*")].find((e) => e.shadowRoot));
   const warned = await host.evaluate((h) => !!h.shadowRoot.querySelector(".confidential-warning"));
   check(warned, "機密文の警告が表示される");
-  await host.evaluate((h) =>
-    [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent))?.click());
+  const confirmTarget = await host.evaluate((h) => {
+    const b = [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent));
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (confirmTarget) await page.mouse.click(confirmTarget.x, confirmTarget.y);
   await page.waitForTimeout(3000);
   check(await page.evaluate(() => window.__state) === "resolved", "承認後に送信が完了する");
   check(received.length === 1, "サーバに 1 通だけ届く");
