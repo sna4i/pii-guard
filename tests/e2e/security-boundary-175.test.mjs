@@ -62,3 +62,16 @@ test("T-SEC-04 ページの合成 click で確認画面を全解除して確定�
     assert.ok(await waitSidebar(p, 100), "合成イベントでは確定されず、確認画面が残る");
   } finally { await p.close(); }
 });
+test("T-SEC-05 ページが先に偽のチャネルを登録しても設定を奪えない", async () => {
+  const p = await open();
+  try {
+    const result = await p.evaluate(async () => {
+      const c = new MessageChannel(); const received = [];
+      c.port1.onmessage = (e) => received.push(e.data);
+      window.postMessage({ source: "mask-mcp-inpage", type: "__pii_channel" }, "*", [c.port2]);
+      await new Promise((r) => setTimeout(r, 200));
+      return { enabled: window.__localMaskMCP.settings.enabled, received };
+    });
+    assert.deepEqual(result, { enabled: true, received: [] });
+  } finally { await p.close(); }
+});

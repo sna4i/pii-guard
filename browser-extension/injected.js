@@ -76,6 +76,14 @@
 
   const TAG_IN = "mask-mcp-inpage";   // outgoing to content script
   const TAG_OUT = "mask-mcp-content"; // incoming from content script
+  const CHANNEL_TOKEN = (() => { try { return new URL(document.currentScript.src).searchParams.get("channel") || ""; } catch (_) { return ""; } })();
+  let privatePort = null;
+  const privateOutbox = [];
+  function privateSend(message) {
+    const payload = { ...message, token: CHANNEL_TOKEN };
+    if (!privatePort) { privateOutbox.push(payload); return; }
+    try { privatePort.postMessage(payload); } catch (_) {}
+  }
 
   let sequence = 0;
   const pending = new Map();
@@ -112,6 +120,7 @@
 
   function handleIncoming(data) {
     if (!data || data.source !== TAG_OUT) return;
+    if (data.type !== "review-draft" && data.token !== CHANNEL_TOKEN) return;
     // Settings broadcasts are a special "no id" message carrying the
     // latest ``interactive`` flag from chrome.storage.local.
     if (data.type === "settings" && data.settings) {
@@ -162,28 +171,31 @@
       reply({ accepted: false, error: String((err && err.message) || err) });
     }
   }
-  // 設定・検出応答・記憶の復元は、専用 MessageChannel だけで受ける。
-  // window の mask-mcp-content はページも送れるため、review-draft だけを残す。
-  const privateChannel = new MessageChannel();
-  const privatePort = privateChannel.port1;
-  privatePort.onmessage = (event) => handleIncoming(event.data);
+  // チャネルは content.js が作り、injected.js の load 後に渡す。
+  // ページが送る偽のチャネルや応答は、トークンが無ければ受理しない。
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     const data = event.data;
+    if (data && data.source === TAG_OUT && data.type === "__pii_channel") {
+      if (privatePort || data.token !== CHANNEL_TOKEN || !event.ports || !event.ports[0]) return;
+      privatePort = event.ports[0];
+      privatePort.onmessage = (e) => handleIncoming(e.data);
+      for (const message of privateOutbox.splice(0)) privateSend(message);
+      return;
+    }
     if (data && data.source === TAG_OUT && data.type === "review-draft") handleIncoming(data);
   });
-  window.postMessage({ source: TAG_IN, type: "__pii_channel" }, "*", [privateChannel.port2]);
 
   // 受け取りの準備ができたので、設定 (除外リスト・常に伏せる語を含む) を
   // 取りに行く (1.5.1)。content.js は起動直後にも設定を送るが、このスクリプトの
   // 読み込みより先に届くと失われ、除外リストも常に伏せる語も効かなかった
-  privatePort.postMessage({ source: TAG_IN, type: "request-settings" });
+  privateSend({ source: TAG_IN, type: "request-settings" });
 
   function request(type, extra, timeoutMs) {
     const id = `mcp-${++sequence}-${Date.now()}`;
     return new Promise((resolve) => {
       pending.set(id, { resolve });
-      privatePort.postMessage({ source: TAG_IN, id, type, ...extra });
+      privateSend({ source: TAG_IN, id, type, ...extra });
       // Safety timeout — the content script should always reply;
       // this guards against a broken extension install. For most
       // request types 5s is plenty, but LLM calls against 9B+
@@ -1415,7 +1427,7 @@
     toRemember.timer = setTimeout(() => {
       const msg = { source: TAG_IN, type: "egress-remember", values: toRemember.values.splice(0), drafts: toRemember.drafts.splice(0) };
       toRemember.timer = 0;
-      try { privatePort.postMessage(msg); } catch (_) {}
+      try { privateSend(msg); } catch (_) {}
     }, 800);
   }
   const maskingOn = () => !(NS.settings && NS.settings.enabled === false);
@@ -1479,7 +1491,7 @@
     guard.timers.set(el, setTimeout(() => { detectInto(t); if (t.trim().length >= 16) remember("drafts", t.trim()); }, 200));
   }
   if (EG) {
-    try { privatePort.postMessage({ source: TAG_IN, type: "egress-restore-request" }); } catch (_) {}
+    try { privateSend({ source: TAG_IN, type: "egress-restore-request" }); } catch (_) {}
     const onEdit = (e) => { const el = editableRoot(e.target); if (el) track(el); };
     document.addEventListener("input", onEdit, true);
     document.addEventListener("compositionend", onEdit, true);

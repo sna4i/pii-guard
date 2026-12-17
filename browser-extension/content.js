@@ -23,13 +23,18 @@
 
   const TAG_IN = "mask-mcp-inpage";   // injected → content
   const TAG_OUT = "mask-mcp-content"; // content → injected
-  // injected.js との専用チャネル。公開 window に設定・検出結果・下書きを流さない。
-  let pagePort = null;
+  // チャネルは isolated world 側で作り、injected.js の読み込みが終わってから渡す。
+  // ページが先に偽のチャネルを登録して、設定や検出応答を奪うことを防ぐ。
+  const CHANNEL_TOKEN = crypto.randomUUID();
+  const privateChannel = new MessageChannel();
+  let pagePort = privateChannel.port1;
   const pageOutbox = [];
   function postToPage(message) {
-    if (!pagePort) { pageOutbox.push(message); return; }
-    try { pagePort.postMessage(message); } catch (_) {}
+    const payload = { ...message, token: CHANNEL_TOKEN };
+    if (!pagePort) { pageOutbox.push(payload); return; }
+    try { pagePort.postMessage(payload); } catch (_) {}
   }
+  pagePort.onmessage = (event) => handlePageData(event.data);
 
   // 動作ログ (docs/diagnostic-log.md)。コンソールには何も書かない (R-LG-01)
   const DL = window.PiiGuardDiagLog;
@@ -110,10 +115,15 @@
   //    preserves source order despite the dynamic insertion.
   function injectScript(file) {
     const el = document.createElement("script");
-    el.src = chrome.runtime.getURL(file);
+    el.src = chrome.runtime.getURL(file) + (file === "injected.js" ? "?channel=" + encodeURIComponent(CHANNEL_TOKEN) : "");
     el.async = false;
     (document.head || document.documentElement).appendChild(el);
-    el.addEventListener("load", () => el.remove());
+    el.addEventListener("load", () => {
+      el.remove();
+      if (file === "injected.js") {
+        window.postMessage({ source: TAG_OUT, type: "__pii_channel", token: CHANNEL_TOKEN }, "*", [privateChannel.port2]);
+      }
+    });
   }
   // Engine modules are loaded BEFORE review-modal / sidebar / injected.js
   // so window.__localMaskMCP.engine is ready by the time injected.js's
@@ -320,6 +330,8 @@
     if (!data || data.source !== TAG_IN) return;
 
     if (data.type === "diag-log") { forwardPageLog(data.entry); return; }
+    const publicTypes = new Set(["detection-count", "add-allowlist", "add-forcelist", "remove-forcelist"]);
+    if (!publicTypes.has(data.type) && data.token !== CHANNEL_TOKEN) return;
 
     // Allowlist add (no id — fire-and-forget write to chrome.storage).
     // 除外リストと常に伏せる語の変更 (サイドバーから)。ページ側 (MAIN world) からの
@@ -395,16 +407,7 @@
   }
   function handlePageEvent(event) {
     if (event.source !== window) return;
-    const data = event.data;
-    if (data && data.source === TAG_IN && data.type === "__pii_channel") {
-      // 最初のチャネルだけを受け付ける。ページが後から偽のチャネルを足しても奪えない。
-      if (pagePort || !event.ports || !event.ports[0]) return;
-      pagePort = event.ports[0];
-      pagePort.onmessage = (e) => handlePageData(e.data);
-      for (const message of pageOutbox.splice(0)) postToPage(message);
-      return;
-    }
-    handlePageData(data);
+    handlePageData(event.data);
   }
   window.addEventListener("message", handlePageEvent);
 
