@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PII Guard",
-  "version": "1.7.6",
+  "version": "1.7.7",
+  "minimum_chrome_version": "111",
   "description": "AIチャットへの送信前に、個人情報や機密の数値を端末内で自動検出してマスキング。入力内容を第三者のサーバーへ送信しません。",
   "permissions": [
     "storage",
@@ -40,6 +41,25 @@
         "https://*.manus.im/*"
       ],
       "js": [
+        "engine/page-engine.js",
+        "review-modal.js",
+        "sidebar.js",
+        "security/egress-guard.js",
+        "injected.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://claude.ai/*",
+        "https://*.claude.com/*",
+        "https://chatgpt.com/*",
+        "https://*.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://*.manus.im/*"
+      ],
+      "js": [
         "diag-log.js",
         "engine/dictionaries.js",
         "engine/patterns.js",
@@ -67,29 +87,6 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "injected.js",
-        "review-modal.js",
-        "sidebar.js",
-        "engine/dictionaries.js",
-        "engine/patterns.js",
-        "engine/classification.js",
-        "engine/severity.js",
-        "engine/categories.js",
-        "engine/aggregate.js",
-        "engine/force-mask.js",
-        "engine/blocklist.js",
-        "engine/user-force-mask.js",
-        "engine/surrogates.js",
-        "engine/llm-prompts.js",
-        "engine/engine.js",
-        "engine/bundle.js",
-        "engine/onnx-detector.js",
-        "engine/confidential.js",
-        "vendor/transformers/transformers.min.js",
-        "vendor/transformers/ort-wasm-simd-threaded.jsep.mjs",
-        "vendor/transformers/ort-wasm-simd-threaded.jsep.wasm",
-        "security/leak-detector.js",
-        "security/egress-guard.js",
         "secure-composer/secure-composer.html",
         "secure-composer/secure-composer.css",
         "secure-composer/composer-state.js",
@@ -121,7 +118,7 @@
   },
   "icons": {
     "16": "icons/icon16.png",
-      "32": "icons/icon32.png",
+    "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }

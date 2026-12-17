@@ -2524,7 +2524,6 @@
       body.appendChild(previewSection);
 
       // Look up settings once; re-used on every applyAggregated() call.
-      const NS = (window.__localMaskMCP = window.__localMaskMCP || {});
       const allowlist = new Set(
         Array.isArray(NS.settings && NS.settings.maskAllowlist)
           ? NS.settings.maskAllowlist

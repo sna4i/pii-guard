@@ -19,15 +19,15 @@
   "use strict";
 
   // 動作ログ (docs/diagnostic-log.md)。コンソールには何も書かない (R-LG-01)。決まった種類の出来事だけを
-  // content script に渡し、Service Worker が検めて残す。この経路はページのスクリプトにも見えるので、
+  // content script に渡し、Service Worker が検めて残す。通信路はページから見えないが、
   // 件数・理由・宛先のホスト名だけを入れ、文章や URL のパスは入れない (D-LG-02, D-LG-03)
   function plog(code, d) {
-    try { window.postMessage({ source: "mask-mcp-inpage", type: "diag-log", entry: { code, d: d || {} } }, "*"); } catch (_) {}
+    privateSend({ source: "mask-mcp-inpage", type: "diag-log", entry: { code, d: d || {} } });
   }
   const hostOfUrl = (u) => { try { return new URL(u, location.href).hostname; } catch (_) { return undefined; } };
   const errName = (e) => (e && typeof e.name === "string" ? e.name : "Error");
   // 自分 (拡張機能のファイル) のエラーだけを拾い、コンソールに出さずに動作ログへ (D-LG-09)
-  const OWN_BASE = (() => { try { return new URL(document.currentScript.src).origin + "/"; } catch (_) { return ""; } })();
+  const OWN_BASE = (() => { const m = /chrome-extension:\/\/[a-z]+\//.exec(String(new Error().stack)); return m ? m[0] : ""; })();
   window.addEventListener("error", (ev) => {
     if (!OWN_BASE || !String((ev && ev.filename) || "").startsWith(OWN_BASE)) return;
     plog("error", { where: "page", name: errName(ev.error) });
@@ -76,14 +76,31 @@
 
   const TAG_IN = "mask-mcp-inpage";   // outgoing to content script
   const TAG_OUT = "mask-mcp-content"; // incoming from content script
-  const CHANNEL_TOKEN = (() => { try { return new URL(document.currentScript.src).searchParams.get("channel") || ""; } catch (_) { return ""; } })();
+
+  // content.js との専用の通信路 (D-CH-01)。このファイルは manifest の world: "MAIN" で、ページのどのスクリプトより先に
+  // 動く。口 (MessagePort) は、すぐあとに動く content.js が同期のイベントで 1 回だけ渡してくる。受け取ったら聞くのを
+  // やめるので、ページが同じ名前のイベントを送っても入れ替わらない。口の読み書きに使う関数は、ここで控えておく
+  const apply = Reflect.apply;
+  const portPost = MessagePort.prototype.postMessage;
+  const later = window.setTimeout;
+  const dataOf = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
   let privatePort = null;
   const privateOutbox = [];
   function privateSend(message) {
-    const payload = { ...message, token: CHANNEL_TOKEN };
-    if (!privatePort) { privateOutbox.push(payload); return; }
-    try { privatePort.postMessage(payload); } catch (_) {}
+    if (!privatePort) { privateOutbox.push(message); return; }
+    try { apply(portPost, privatePort, [message]); } catch (_) {}
   }
+  window.addEventListener("pii-guard:port", function takePort(event) {
+    window.removeEventListener("pii-guard:port", takePort, true);
+    event.stopImmediatePropagation();
+    privatePort = event.ports[0];
+    // 中身だけ取り出して、処理は別のタスクで行う。イベントの処理中は window.event がこの口を指すため (T-CH-10)
+    privatePort.onmessage = (e) => {
+      const data = apply(dataOf, e, []);
+      apply(later, window, [() => handleIncoming(data), 0]);
+    };
+    for (const message of privateOutbox.splice(0)) privateSend(message);
+  }, true);
 
   let sequence = 0;
   const pending = new Map();
@@ -104,23 +121,19 @@
     get: () => currentSettings,
     set: () => {}, // ページからの代入は無視する。更新はこのファイルの中だけ
   });
-  // ページが確認 API やエンジンの公開関数を差し替えられないようにする。
-  // これらは injected.js より先に読み込まれる (document_start)。
-  try { if (NS.sidebar) Object.freeze(NS.sidebar); } catch (_) {}
-  try { if (NS.reviewModal) Object.freeze(NS.reviewModal); } catch (_) {}
-  try { if (NS.engine) Object.freeze(NS.engine); } catch (_) {}
-  try { if (NS.engine && NS.engine.aggregate) Object.freeze(NS.engine.aggregate); } catch (_) {}
-  try { if (NS.egress) Object.freeze(NS.egress); } catch (_) {}
-  try {
-    if (NS.egress && NS.egress.adapters) {
-      Object.freeze(NS.egress.adapters);
-      for (const adapter of Object.values(NS.egress.adapters)) Object.freeze(adapter);
-    }
-  } catch (_) {}
+  // ページが確認画面やエンジンの関数を差し替えられないようにする。ここはページのスクリプトより先に動く。
+  // 入れ物 (window.__localMaskMCP) ごとの差し替えは、このファイルの最後で止める (D-CH-02)
+  // 中の表や規則まで固める。RegExp は使うたびに lastIndex を書くので固めない (固めると検出が例外になる)
+  (function freezeAll(o) {
+    if (!o || typeof o !== "object" || Object.isFrozen(o)) return;
+    const proto = Object.getPrototypeOf(o);
+    if (!Array.isArray(o) && proto !== Object.prototype && proto !== null) return;
+    Object.freeze(o);
+    for (const k of Object.keys(o)) freezeAll(o[k]);
+  })({ s: NS.sidebar, m: NS.reviewModal, e: NS.engine, g: NS.egress });
 
   function handleIncoming(data) {
     if (!data || data.source !== TAG_OUT) return;
-    if (data.type !== "review-draft" && data.token !== CHANNEL_TOKEN) return;
     // Settings broadcasts are a special "no id" message carrying the
     // latest ``interactive`` flag from chrome.storage.local.
     if (data.type === "settings" && data.settings) {
@@ -171,18 +184,11 @@
       reply({ accepted: false, error: String((err && err.message) || err) });
     }
   }
-  // チャネルは content.js が作り、injected.js の load 後に渡す。
-  // ページが送る偽のチャネルや応答は、トークンが無ければ受理しない。
+  // 下書きの確認の依頼 (composer-toggle.js) だけは window のメッセージで受ける。ページも送れるが、起きるのは
+  // 確認画面が開くことだけで、設定や送信には触れない
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     const data = event.data;
-    if (data && data.source === TAG_OUT && data.type === "__pii_channel") {
-      if (privatePort || data.token !== CHANNEL_TOKEN || !event.ports || !event.ports[0]) return;
-      privatePort = event.ports[0];
-      privatePort.onmessage = (e) => handleIncoming(e.data);
-      for (const message of privateOutbox.splice(0)) privateSend(message);
-      return;
-    }
     if (data && data.source === TAG_OUT && data.type === "review-draft") handleIncoming(data);
   });
 
@@ -651,14 +657,13 @@
 
   function reportDetectionCount(count) {
     if (!count || count <= 0) return;
-    window.postMessage(
+    privateSend(
       {
         source: TAG_IN,
         id: `badge-${++sequence}-${Date.now()}`,
         type: "detection-count",
         count,
-      },
-      "*"
+      }
     );
   }
 
@@ -2079,4 +2084,7 @@
     };
   }
 
+  // 入れ物そのものと、その中身の差し替えを止める (D-CH-02)。settings は getter なので、このあとも更新が見える
+  Object.freeze(NS);
+  Object.defineProperty(window, "__localMaskMCP", { value: NS, writable: false, configurable: false, enumerable: false });
 })();
