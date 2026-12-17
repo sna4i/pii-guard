@@ -147,7 +147,15 @@ const sidebarOpen = async (p) => {
 };
 const confirmSidebar = async (p) => {
   const h = await sidebarHost(p);
-  return h.evaluate((e) => { const b = [...e.shadowRoot.querySelectorAll("button")].find((x) => /選択したものをマスク/.test(x.textContent)); if (b) b.click(); return b ? b.textContent.trim() : null; });
+  const target = await h.evaluate((e) => {
+    const b = [...e.shadowRoot.querySelectorAll("button")].find((x) => /選択したものをマスク/.test(x.textContent));
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { text: b.textContent.trim(), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (!target) return null;
+  await p.mouse.click(target.x, target.y);
+  return target.text;
 };
 const composerText = (p) => p.evaluate((sel) => { const el = document.querySelector(sel); return el ? (el.tagName === "TEXTAREA" ? el.value : el.innerText).replace(/\n+$/, "") : null; }, ED);
 const typeInto = async (p, text) => {

@@ -62,7 +62,7 @@ test("RT-V02-01 リストの値がページ (MAIN world) に出ない", async ()
   }, { f: FORCE_SECRET, a: ALLOW_SECRET });
   writeEvidence("rt-v02-01", r);
   await page.close();
-  assert.ok(r.settingsMsgs > 0, "設定の配布を観測できていない");
+  assert.equal(r.settingsMsgs, 0, "設定は専用チャネルへ移したので、公開 window に出ない");
   assert.equal(r.forceInSettings, false, "常に伏せる語が MAIN world の設定にある");
   assert.equal(r.allowInSettings, false, "除外リストが MAIN world の設定にある");
   assert.equal(r.settingsCarryForce, false, "設定の配布に常に伏せる語が乗った");

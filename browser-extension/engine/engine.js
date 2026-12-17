@@ -197,7 +197,22 @@
     let lastEnd = -1;
     for (const c of ordered) {
       // Spans are half-open [start, end): touching is not overlapping.
-      if (c.start < lastEnd) continue;
+      if (c.start < lastEnd) {
+        const prev = keep[keep.length - 1];
+        // A user force-mask that crosses the winning span must not lose its
+        // trailing characters. Keep the winner's label and priority, but
+        // extend its range to cover the whole user-selected surface.
+        if (c.end > lastEnd && c.entity_type.startsWith("USER_DEFINED_") &&
+            typeof prev.text === "string" && typeof c.text === "string") {
+          keep[keep.length - 1] = {
+            ...prev,
+            end: c.end,
+            text: prev.text + c.text.slice(lastEnd - c.start),
+          };
+          lastEnd = c.end;
+        }
+        continue;
+      }
       keep.push(c);
       lastEnd = c.end;
     }

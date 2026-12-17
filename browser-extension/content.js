@@ -7,7 +7,7 @@
 // 1. Inject ``injected.js`` into the page's MAIN world via a script
 //    tag. That script patches the real ``window.fetch`` and
 //    ``XMLHttpRequest.prototype.send``.
-// 2. Provide a ``window.postMessage`` bridge so the injected script
+// 2. Provide a dedicated ``MessageChannel`` bridge so the injected script
 //    (which has no ``chrome.*`` access) can:
 //      a) ask the isolated world to POST to the gateway on its behalf,
 //         and
@@ -15,15 +15,21 @@
 //    The isolated world then relays detection counts back to the
 //    service worker.
 //
-// All injected-script → content-script messages are tagged with
-// ``source: "mask-mcp-inpage"`` so the page's own ``message`` handlers
-// don't see them (and vice-versa for ``mask-mcp-content``).
+// Sensitive injected-script ↔ content-script messages use the dedicated
+// channel. Public window messages are limited to diagnostics and legacy draft review.
 
 (() => {
   "use strict";
 
   const TAG_IN = "mask-mcp-inpage";   // injected → content
   const TAG_OUT = "mask-mcp-content"; // content → injected
+  // injected.js との専用チャネル。公開 window に設定・検出結果・下書きを流さない。
+  let pagePort = null;
+  const pageOutbox = [];
+  function postToPage(message) {
+    if (!pagePort) { pageOutbox.push(message); return; }
+    try { pagePort.postMessage(message); } catch (_) {}
+  }
 
   // 動作ログ (docs/diagnostic-log.md)。コンソールには何も書かない (R-LG-01)
   const DL = window.PiiGuardDiagLog;
@@ -216,13 +222,12 @@
       uiMode = "sidebar";
     }
     if (mlEnabled) prewarmMl();
-    window.postMessage(
+    postToPage(
       {
         source: TAG_OUT,
         type: "settings",
         settings: { interactive, uiMode, maskAllowlist, maskForceList, mlEnabled, enabled, scOwnsComposer, hasSecretLists, listsVersion },
-      },
-      "*"
+      }
     );
   }
   // adapter (同じ isolated world) が overlay の生死を知らせる口。live が変わるたびに再配布し、
@@ -295,7 +300,7 @@
         }
       }
     } catch (_) { result = null; }
-    window.postMessage({ source: TAG_OUT, id, type: "local-mask-result", result }, "*");
+    postToPage({ source: TAG_OUT, id, type: "local-mask-result", result });
   }
 
   // F-EG-03: このサイトで前に覚えた持ち出しガードの記憶を、起動時に SW から取っておく
@@ -309,10 +314,9 @@
     setTimeout(() => resolve({ values: [], drafts: [] }), 1500);
   });
 
-  // 2) Handle page-world requests.
-  window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
-    const data = event.data;
+  // 2) Handle page-world requests. Public window messages are accepted for
+  // compatibility, but replies never go back through that visible channel.
+  function handlePageData(data) {
     if (!data || data.source !== TAG_IN) return;
 
     if (data.type === "diag-log") { forwardPageLog(data.entry); return; }
@@ -345,7 +349,7 @@
     }
     if (data.type === "egress-restore-request") {
       egressRestore.then((r) => {
-        window.postMessage({ source: TAG_OUT, type: "egress-restore", values: r.values || [], drafts: r.drafts || [] }, "*");
+        postToPage({ source: TAG_OUT, type: "egress-restore", values: r.values || [], drafts: r.drafts || [] });
       });
       return;
     }
@@ -388,28 +392,40 @@
         // Service worker might be asleep; not fatal.
       }
     }
-  });
+  }
+  function handlePageEvent(event) {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (data && data.source === TAG_IN && data.type === "__pii_channel") {
+      // 最初のチャネルだけを受け付ける。ページが後から偽のチャネルを足しても奪えない。
+      if (pagePort || !event.ports || !event.ports[0]) return;
+      pagePort = event.ports[0];
+      pagePort.onmessage = (e) => handlePageData(e.data);
+      for (const message of pageOutbox.splice(0)) postToPage(message);
+      return;
+    }
+    handlePageData(data);
+  }
+  window.addEventListener("message", handlePageEvent);
 
   async function handleSanitize(data) {
     const { id, payload } = data;
     const responseBody = await callGateway(GATEWAY_URL, payload);
-    window.postMessage(
-      { source: TAG_OUT, id, type: "sanitize-result", result: responseBody },
-      "*"
+    postToPage(
+      { source: TAG_OUT, id, type: "sanitize-result", result: responseBody }
     );
   }
 
   async function handleSanitizeAggregated(data) {
     const { id, payload } = data;
     const responseBody = await callGateway(GATEWAY_AGGREGATED_URL, payload);
-    window.postMessage(
+    postToPage(
       {
         source: TAG_OUT,
         id,
         type: "sanitize-aggregated-result",
         result: responseBody,
-      },
-      "*"
+      }
     );
   }
 
@@ -463,14 +479,13 @@
     } catch (_) {
       // service worker asleep — not fatal.
     }
-    window.postMessage(
+    postToPage(
       {
         source: TAG_OUT,
         id,
         type: "backend-probe-result",
         reachable,
-      },
-      "*"
+      }
     );
   }
 
@@ -495,14 +510,13 @@
     } catch (_) {
       pref = "standalone";
     }
-    window.postMessage(
+    postToPage(
       {
         source: TAG_OUT,
         id,
         type: "hybrid-pref-result",
         pref,
-      },
-      "*"
+      }
     );
   }
 
@@ -539,9 +553,8 @@
         };
       }
     } catch (_) {}
-    window.postMessage(
-      { source: TAG_OUT, id, type: "llm-config-result", config: cfg },
-      "*"
+    postToPage(
+      { source: TAG_OUT, id, type: "llm-config-result", config: cfg }
     );
   }
 
@@ -566,7 +579,7 @@
       }
     } catch (_) { config = null; }
     if (!config || !config.url) {
-      window.postMessage({ source: TAG_OUT, id, type: "llm-call-result", result: null }, "*");
+      postToPage({ source: TAG_OUT, id, type: "llm-call-result", result: null });
       return;
     }
     // Route the actual fetch through the service worker (background.js)
@@ -682,7 +695,7 @@
         break;
       }
     }
-    window.postMessage({ source: TAG_OUT, id, type: "llm-call-result", result }, "*");
+    postToPage({ source: TAG_OUT, id, type: "llm-call-result", result });
   }
 
   async function handleIsEnabled(data) {
@@ -694,9 +707,8 @@
     } catch (_) {
       enabled = true;
     }
-    window.postMessage(
-      { source: TAG_OUT, id, type: "is-enabled-result", enabled },
-      "*"
+    postToPage(
+      { source: TAG_OUT, id, type: "is-enabled-result", enabled }
     );
   }
 })();

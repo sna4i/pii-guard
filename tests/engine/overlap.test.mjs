@@ -137,3 +137,21 @@ test("the same name written with or without a space shares a placeholder", async
     `same person got ${names.length} placeholders: ${names.map((e) => `${e.placeholder}<-${e.value}`).join(", ")}`,
   );
 });
+
+test("SEC-07 crossing user force-masks do not leave a trailing fragment", async () => {
+  const san = await engine.maskSanitize("abcdef", {
+    userForceMaskEntries: [{ value: "abc" }, { value: "bcdef" }],
+  });
+
+  assert.equal(san.sanitized_text, "<USER_DEFINED_OTHER_1>");
+});
+
+test("SEC-11 different space-separated names get distinct placeholders everywhere", async () => {
+  const text = "氏名：山田 太郎\n氏名：山田 花子";
+  const agg = await engine.maskAggregated(text, {});
+  const san = await engine.maskSanitize(text, {});
+  const names = agg.aggregated.filter((e) => e.label === "JP_SURNAME");
+
+  assert.deepEqual(names.map((e) => e.placeholder), ["<JP_SURNAME_1>", "<JP_SURNAME_2>"]);
+  assert.equal(san.sanitized_text, "氏名：<JP_SURNAME_1>\n氏名：<JP_SURNAME_2>");
+});

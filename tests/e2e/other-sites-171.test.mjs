@@ -67,6 +67,7 @@ for (const site of Object.keys(SITES)) {
       const st = await pillState(p);
       assert.ok(st && st.layout && st.layout.toggle, "アイコンが出る");
       assert.equal(st.enabled, "true");
+      if (["claude", "gemini", "manus"].includes(site)) assert.equal(st.docked, "true", `${site} のアイコンは入力欄の操作列の内側に置く`);
       const t = st.layout.toggle;
       assert.ok(inViewport(t, 1280, 800), `アイコンが画面の中 (${t})`);
       assert.ok(t[2] >= 24 && t[2] <= 44 && t[3] >= 24 && t[3] <= 44, `アイコンの大きさ (${t[2]}x${t[3]})`);
@@ -327,10 +328,12 @@ test("T-OS-12 確認の方式を「モーダル」にしても、確認のあと
     const clicked = await p.evaluate(() => {
       const h = [...document.querySelectorAll("body *")].find((e) => e.shadowRoot && e.getAttribute("data-pii-guard") !== "sidebar" && e.shadowRoot.querySelector("button"));
       const b = [...h.shadowRoot.querySelectorAll("button")].find((x) => /マスクして送信/.test(x.textContent));
-      if (b) b.click();
-      return b ? b.textContent.trim() : null;
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { text: b.textContent.trim(), x: r.left + r.width / 2, y: r.top + r.height / 2 };
     });
     assert.ok(clicked, `確定を押せる (${JSON.stringify(m.buttons)})`);
+    await p.mouse.click(clicked.x, clicked.y);
     assert.ok(await waitEvent(p, "sent"));
     await sleep(300);
     const sent = SITES.claude.sent(H.server, t0);

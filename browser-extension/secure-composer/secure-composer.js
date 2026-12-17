@@ -34,6 +34,8 @@
   // 人が確定してから送るまでに、これより短い間で Enter を打ち直すことはない
   const ENTER_AFTER_COMPOSITION_MS = 50;
   let lastReportedHeight = 0;
+  let lastReportedWant = 0;
+  let lastReportedLineW = null;
   let lastReportedEmpty = true;
   // 高さの上限 (px)。iframe の中の vh や innerHeight は iframe 自身の高さなので、ページ側 (アダプタ) が
   // 画面の高さから測って theme で渡す (docs/release-1.7.1.md の D-SC-02)。届くまではこの値
@@ -112,6 +114,19 @@
     if (changed) autosize();
   }
 
+  // 下書きが改行の無い 1 行なら、折り返さないときの文の幅 (px)。改行があるか、案内や確認が出ていれば null。
+  // アダプタが、ChatGPT の 1 行の並びに戻せるかを決めるのに使う (D-SC-48)
+  let measureCtx = null;
+  function lineWidth(extra) {
+    const v = editor.value;
+    if (extra > 0 || v.includes("\n") || v.length > 400) return null; // 400 字を超える 1 行は、測るまでもなく収まらない
+    if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+    if (!measureCtx) return null;
+    const cs = getComputedStyle(editor);
+    measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    return Math.ceil(measureCtx.measureText(v).width);
+  }
+
   // 下書きの高さをアダプタに知らせる。アダプタは ChatGPT の入力欄をこの高さに伸ばし、保護入力欄を重ね直す
   // (D-SC-03)。empty は「空の入力欄だけで、確認や案内も出ていない」(ChatGPT の入力欄を元の高さに戻してよい)
   function autosize() {
@@ -119,6 +134,8 @@
     if (confirmEl && !confirmEl.hidden) extra += confirmEl.offsetHeight;      // PII 確認バーのぶん伸ばす
     if (statusEl && getComputedStyle(statusEl).display !== "none") extra += statusEl.offsetHeight;
     editor.style.height = "auto";
+    // 上限が無ければ要る高さ。収めた高さだけを知らせると、アダプタは場所が空いても上限を上げられない (D-SC-47)
+    const want = Math.ceil(editor.scrollHeight + extra);
     // 確認や案内も上限の中に収める。下書きが長いときは入力欄の中をスクロールさせ、確認のボタンは常に見せる
     // (入力欄の最低の高さは CSS の min-height で 1 行を保つ)
     editor.style.height = Math.min(editor.scrollHeight, Math.max(0, maxHeight - extra)) + "px";
@@ -128,10 +145,13 @@
     editor.style.overflowY = editor.scrollHeight - editor.clientHeight > padB + 1 ? "auto" : "hidden";
     const total = Math.ceil(editor.offsetHeight + extra);
     const empty = editor.value === "" && confirmEl.hidden && !statusEl.textContent;
-    if (total !== lastReportedHeight || empty !== lastReportedEmpty) {
+    const lineW = lineWidth(extra);
+    if (total !== lastReportedHeight || want !== lastReportedWant || empty !== lastReportedEmpty || lineW !== lastReportedLineW) {
+      lastReportedLineW = lineW;
       lastReportedHeight = total;
+      lastReportedWant = want;
       lastReportedEmpty = empty;
-      boundary.post("resize", { height: total, empty });
+      boundary.post("resize", { height: total, want, empty, lineW });
     }
   }
 
@@ -177,10 +197,11 @@
     // 除外リストの値は伏せない (F-SC-18)。除いたときは、残りの検出だけで伏せ字を作り直す
     const allowed = allowedMatcher();
     const kept = all.filter((d) => !(d && (allowed(String(d.text)) || allowed(text.slice(d.start, d.end)))));
-    if (kept.length === all.length) return { text: res.sanitized_text, count: all.length, ml };
+    const confidential = Array.isArray(res.confidential) ? res.confidential.length : 0;
+    if (kept.length === all.length) return { text: res.sanitized_text, count: all.length, ml, confidential };
     const agg = NS.engine.aggregate;
     if (!agg || typeof agg.applySpans !== "function") throw new Error("engine not ready");
-    return { text: agg.applySpans(text, kept), count: kept.length, ml };
+    return { text: agg.applySpans(text, kept), count: kept.length, ml, confidential };
   }
 
   // 0.3 秒より長くかかるときだけ、待っていることを出す。送る前の検出は「確認中…」(F-SC-22、D-SC-11。
@@ -300,7 +321,7 @@
         }
         res = { text, count: 0 }; // OFF: 検出できなくても原文は送れる (警告は出せない)
       }
-      const piiCount = res.count;
+      const piiCount = res.count + (res.confidential || 0);
       const finalText = settings.enabled ? res.text : text;
       const maskedCount = settings.enabled ? res.count : 0;
       if (settings.enabled) {
@@ -490,7 +511,7 @@
     boundary.onReady(() => {
       boundary.post("ready", {});
       // 前に測った高さを送り直すだけにし、文の欄には触らない (測り直すと文の欄の style を書き換える、D-SC-41)
-      if (lastReportedHeight > 0) boundary.post("resize", { height: lastReportedHeight, empty: lastReportedEmpty });
+      if (lastReportedHeight > 0) boundary.post("resize", { height: lastReportedHeight, want: lastReportedWant, empty: lastReportedEmpty, lineW: lastReportedLineW });
       scheduleDraftScan(0);
     });
   })();

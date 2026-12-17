@@ -83,6 +83,9 @@
     try { add("url", encodeURIComponent(v)); } catch (_) { /* lone surrogate */ }
     try { add("url-form", encodeURIComponent(v).replace(/%20/g, "+")); } catch (_) {}
     try { add("url-lower", encodeURIComponent(v).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())); } catch (_) {}
+    const exactBase64 = base64OfBytes(utf8Bytes(v));
+    add("base64", exactBase64);
+    add("base64", exactBase64.replace(/=+$/, ""));
     for (const core of base64Cores(v)) add("base64", core);
     return out;
   }
@@ -96,7 +99,7 @@
    * @returns {Array<{index:number, kind:string, at:number}>}
    */
   function findLeaks(haystack, values) {
-    const hay = String(haystack == null ? "" : haystack);
+    const hay = String(haystack == null ? "" : haystack).replace(ZERO_WIDTH, "");
     if (!hay) return [];
     const hits = [];
     (Array.isArray(values) ? values : []).forEach((value, index) => {

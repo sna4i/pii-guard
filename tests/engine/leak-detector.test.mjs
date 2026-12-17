@@ -18,6 +18,11 @@ test("Base64 に変換された値を見つける", () => {
   assert.ok(L.findLeaks("x" + b64 + "y", [V]).length > 0);
 });
 
+test("SEC-12 短い値の Base64 を見つけ、部分列だけでは誤検出しない", () => {
+  assert.ok(L.findLeaks("xMTIzNA==y", ["1234"]).length > 0);
+  assert.equal(L.findLeaks("MTIz", ["1234"]).length, 0);
+});
+
 test("URL エンコード (+ 区切り含む) を見つける", () => {
   assert.ok(L.findLeaks("q=" + encodeURIComponent(V), [V]).length > 0);
   assert.ok(L.findLeaks("q=" + encodeURIComponent("山田 太郎").replace(/%20/g, "+"), ["山田 太郎"]).length > 0);
@@ -38,6 +43,10 @@ test("ゼロ幅文字を挟まれても元の値で検知できる (挿入側は
   // 値側のゼロ幅を除いた形も候補に含む
   const withZw = "山​田​太​郎";
   assert.ok(L.variantsOf(withZw).some((v) => v.text === V));
+});
+
+test("SEC-12 haystack 側のゼロ幅文字を挟んだ値を検知できる", () => {
+  assert.ok(L.findLeaks("山​田太郎", [V]).length > 0);
 });
 
 test("scanRequest は URL・ヘッダー・本文・JSON 内の文字列を見る", () => {

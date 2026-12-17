@@ -294,6 +294,24 @@
   // ログインなしの画面は入力欄の段が列の幅を決め打ちした CSS Grid で、場所取りを入れる
   // 隙間が無いので浮かせる
   const DOCKS = [
+    // Gemini・Manus も、入力欄の下の操作列の内側に置く。
+    { host: /(^|\.)gemini\.google\.com$/, slots: [
+      { sel: '#gm-send, button[aria-label*="送信"], button[aria-label*="Send"]', where: "before" },
+      { sel: '#gm-mode, #gm-mic, button[aria-label*="マイク"]', where: "after" },
+      { sel: '#gm-plus, button[aria-label*="アップロード"], button[aria-label*="Attach"]', where: "after" },
+    ] },
+    { host: /(^|\.)manus\.im$/, slots: [
+      { sel: '#mn-send, button[aria-label*="送信"], button[aria-label*="Send"]', where: "before" },
+      { sel: '#mn-mic, button[aria-label*="音声入力"]', where: "after" },
+      { sel: '#mn-plus, button[aria-label*="ファイルを追加"], button[aria-label*="Attach"]', where: "after" },
+    ] },
+    // Claude も ChatGPT と同じく、入力欄の下の操作列の内側に置く。
+    // 送信ボタンの直前を優先し、操作列が無い画面だけ従来の浮かせる配置にする。
+    { host: /(^|\.)claude\.(ai|com)$/, slots: [
+      { sel: '#cl-send, button[aria-label*="送信"], button[aria-label*="Send"]', where: "before" },
+      { sel: '#cl-model, [data-testid="model-selector"]', where: "after" },
+      { sel: '#cl-plus, button[aria-label*="ファイルを追加"], button[aria-label*="Attach"]', where: "after" },
+    ] },
     { host: /(^|\.)(chatgpt\.com|openai\.com)$/, slots: [
       { sel: 'button:has(svg use[href*="microphone"])', where: "before" },   // 音声入力の左
       { sel: '[data-composer-navigation-target="reasoning"]', where: "after" }, // モデル選択の右 (= 音声入力の左)
@@ -813,6 +831,12 @@
     if (!state.dock || !state.dock.spacer.isConnected || !state.dock.anchor.isConnected) return false;
     const ar = state.dock.anchor.getBoundingClientRect();
     const sr = state.dock.spacer.getBoundingClientRect();
+    // Manus の送信ボタンは margin-left:auto で右へ寄る。DOM 上は直前に置けていても、
+    // 横の距離だけで「離れた」と誤判定しない (T-OS-01)。
+    const sibling = state.dock.where === "before"
+      ? state.dock.spacer.nextElementSibling === state.dock.anchor
+      : state.dock.spacer.previousElementSibling === state.dock.anchor;
+    if (sibling && Math.abs((ar.top + ar.bottom) / 2 - (sr.top + sr.bottom) / 2) <= 12) return true;
     const gap = state.dock.where === "before" ? ar.left - sr.right : sr.left - ar.right;
     return gap >= -2 && gap <= 24 && Math.abs((ar.top + ar.bottom) / 2 - (sr.top + sr.bottom) / 2) <= 12;
   }
@@ -862,7 +886,13 @@
       // 入力欄の箱の右の外側に置き、縦は箱の中央にそろえる (D-30)。箱の上には注意書きなど
       // ページの文字があることが多い。右に余白が無いときだけ箱の右上の上 (無ければ内側) に置く
       const r = composerBox(state.el);
-      if (window.innerWidth - r.right - 8 >= w + 4) {
+      // 対象サイトの新規会話では操作ボタンがまだ無いことがある。
+      // ドッキング先が無くても、枠の外へは出さず右内側に置く (T-CLAUDE-01)。
+      if (/(^|\.)(claude\.(ai|com)|gemini\.google\.com|manus\.im)$/.test(location.hostname)) {
+        left = Math.max(r.left + 4, r.right - w - 8);
+        top = r.top + (r.height - h) / 2;
+        below = r.top < 240;
+      } else if (window.innerWidth - r.right - 8 >= w + 4) {
         left = r.right + 8;
         top = r.top + (r.height - h) / 2;
         below = r.top < 240;

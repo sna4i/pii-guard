@@ -576,6 +576,16 @@
       host.style.inset = "0";
       host.style.zIndex = "2147483647";
       const shadow = host.attachShadow({ mode: "open" });
+      // Shadow DOM は見た目の隔離であって操作権限の隔離ではない。
+      // ページの合成イベントで全解除→確定されないよう、実際の利用者の操作だけを通す (SEC-03)。
+      const trustedOnly = (event) => {
+        if (event.isTrusted) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      for (const type of ["click", "change", "input", "pointerdown", "pointerup", "pointercancel", "keydown", "keyup"]) {
+        shadow.addEventListener(type, trustedOnly, true);
+      }
 
       const style = document.createElement("style");
       style.textContent = STYLE;
@@ -731,5 +741,5 @@
     });
   }
 
-  NS.reviewModal = { show };
+  NS.reviewModal = Object.freeze({ show });
 })();

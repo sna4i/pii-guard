@@ -83,7 +83,7 @@
         continue;
       }
       const masked = hits.some((h) => (h.action || "masked") === "masked");
-      const n = numbering.get(label + "\x00" + value) || 1;
+      const n = numbering.get(groupKey(label, value)) || 1;
       aggregated.push({
         value, label, category,
         count: positions.length,

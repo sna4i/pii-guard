@@ -110,8 +110,13 @@ async function runMode(model) {
       llm: !!r.querySelector(".row-llm-badge"),
       masked: r.getAttribute("aria-checked") === "true",
     })));
-    await host.evaluate((h) =>
-      [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent))?.click());
+    const confirmTarget = await host.evaluate((h) => {
+      const b = [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent));
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (confirmTarget) await page.mouse.click(confirmTarget.x, confirmTarget.y);
     await page.waitForTimeout(3000);
     out.sent = received.length ? JSON.parse(received[0]).messages[0].content.parts[0] : "";
     if (!received.length) out.error = "サーバに何も届かなかった";

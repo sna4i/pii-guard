@@ -102,8 +102,13 @@ try {
   const host = await page.evaluateHandle(() => [...document.querySelectorAll("*")].find((e) => e.shadowRoot));
   const warned = await host.evaluate((h) => !!h.shadowRoot.querySelector(".confidential-warning"));
   check(warned, "機密文の警告が表示される");
-  await host.evaluate((h) =>
-    [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent))?.click());
+  const confirmTarget = await host.evaluate((h) => {
+    const b = [...h.shadowRoot.querySelectorAll("button")].find((b) => /マスクして送信/.test(b.textContent));
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (confirmTarget) await page.mouse.click(confirmTarget.x, confirmTarget.y);
   await page.waitForTimeout(3000);
   check(await page.evaluate(() => window.__state) === "resolved", "承認後に送信が完了する");
   check(received.length === 1, "サーバに 1 通だけ届く");
