@@ -240,7 +240,7 @@
   // ---- 検出済みの値の集合 --------------------------------------------------------------
   const ZW = /[​-‍⁠﻿]/g;
   const toFull = (s) => s.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
-  const jsonAscii = (s) => JSON.stringify(s).slice(1, -1).replace(/[\u007f-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  const jsonAscii = (s) => JSON.stringify(s).slice(1, -1).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
   function textVariants(v) {
     const out = [];
     const seen = new Set();

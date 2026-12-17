@@ -116,12 +116,9 @@ if [ -f "$DIST/manifest.store.json" ]; then
 fi
 
 # 6d. LLM engine files are EXPECTED in v1.2.0+ Store build. Verify they
-# exist on disk and are referenced from the manifest's
-# web_accessible_resources (so content.js can inject them).
+# exist on disk (bundled into engine/page-engine.js for the page world).
 for expected in "engine/surrogates.js" "engine/llm-prompts.js"; do
   [ -f "$DIST/$expected" ] || fail "expected LLM engine file '$expected' missing from Store build"
-  grep -q "$expected" "$DIST/manifest.json" \
-    || fail "LLM engine file '$expected' not declared in manifest web_accessible_resources"
 done
 
 # 6e. manifest parses as valid JSON
